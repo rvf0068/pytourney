@@ -261,5 +261,5 @@ def test_swiss_rounds_must_be_added_in_order_and_only_after_completion(tmp_path)
         )
         with pytest.raises(ValueError, match="previous round is complete"):
             store.add_swiss_round("swiss", 2, round_two)
-        with pytest.raises(ValueError, match="consecutively"):
+        with pytest.raises(ValueError, match="exceeds"):
             store.add_swiss_round("swiss", 3, round_two)
