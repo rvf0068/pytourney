@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
-import math
 import re
 import shlex
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from .models import validate_bye_value
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,14 +116,7 @@ class TournamentConfig:
             _positive_int(raw, "rounds", 0, allow_zero=False)
             if tournament_format == "swiss" else None
         )
-        bye_value = raw.get("bye_value", 1.0)
-        if (
-            isinstance(bye_value, bool)
-            or not isinstance(bye_value, (int, float))
-            or not math.isfinite(bye_value)
-            or bye_value < 0
-        ):
-            raise ValueError("bye_value must be a finite nonnegative number")
+        bye_value = validate_bye_value(raw.get("bye_value", 1.0))
         xboard = raw.get("xboard", "xboard")
         if not isinstance(xboard, str) or not xboard:
             raise ValueError("xboard must be a nonempty executable path")
