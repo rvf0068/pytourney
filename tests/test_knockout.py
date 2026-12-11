@@ -54,6 +54,8 @@ def test_knockout_auto_advances_and_plays_sudden_death(tmp_path, monkeypatch, ca
         # First match draws twice, then player1 wins sudden death.
         if len(calls) <= 2:
             return 0, "1/2-1/2"
+        if len(calls) == 4:
+            return 0, "0-1"
         return 0, "1-0"
     monkeypatch.setattr("pytourney.cli.run_xboard_game", fake_game)
 
