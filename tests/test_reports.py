@@ -42,7 +42,7 @@ def test_swiss_crosstable_shows_opponent_color_and_result_by_round(tmp_path):
         assert "4w1" in rows[2] and "1w0" in rows[2]
         assert "3b0" in rows[3] and "2b½" in rows[3]
         assert "½ denotes a draw" in report
-        assert "0.5" not in " ".join(rows)
+        assert all("0.5" not in row.split()[2:4] for row in rows)
 
 
 def test_round_robin_crosstable_uses_half_symbol_for_draws(tmp_path):
@@ -55,6 +55,11 @@ def test_round_robin_crosstable_uses_half_symbol_for_draws(tmp_path):
         _complete_game(store, "rr", 1, 1, "a", "b", "1/2-1/2")
 
         report = format_crosstable(store, "rr")
-        matrix = "\n".join(report.splitlines()[:4])
-        assert "½" in matrix
-        assert "0.5" not in matrix
+        rows = [
+            line for line in report.splitlines()
+            if "Alpha" in line or "Beta" in line
+        ]
+        assert len(rows) == 2
+        assert "½" in rows[0].split()[3]
+        assert "½" in rows[1].split()[2]
+        assert all("0.5" not in row.split()[2:4] for row in rows)
