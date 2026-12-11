@@ -112,25 +112,41 @@ def _create_from_config(store: TournamentStore, path: Path, replace: bool) -> No
             if not directory.is_absolute():
                 directory = config_dir / directory
             engine_item["working_directory"] = str(directory.resolve())
-    schedule = (
-        generate_round_robin(
+    players = [Player(engine.id, engine.name) for engine in config.engines]
+    initial_swiss_pairings = None
+    if config.format == "swiss":
+        # Run the pairing engine before writing any tournament rows. The store
+        # then inserts the tournament, players, games, and byes atomically.
+        initial_swiss_pairings = generate_swiss_pairings(
+            [
+                {"player_id": player.id, "name": player.name, "seed": seed}
+                for seed, player in enumerate(players, start=1)
+            ],
+            [],
+            [],
+            round_number=1,
+            total_rounds=int(config.rounds),
+            bye_value=config.bye_value,
+        )
+        schedule = []
+    else:
+        schedule = generate_round_robin(
             [engine.id for engine in config.engines],
             games_per_pairing=config.games_per_pairing,
         )
-        if config.format == "round_robin" else []
-    )
     store.create_tournament(
         config.id,
         config.name,
         TournamentFormat(config.format),
-        [Player(engine.id, engine.name) for engine in config.engines],
+        players,
         rounds=config.rounds,
         config=raw,
         schedule=schedule,
         replace_existing=replace,
+        initial_swiss_pairings=initial_swiss_pairings,
+        bye_value=config.bye_value,
     )
     if config.format == "swiss":
-        _generate_next_swiss_round(store, config.id, config)
         games_count = len(store.games(config.id))
         round_count = config.rounds
     else:
