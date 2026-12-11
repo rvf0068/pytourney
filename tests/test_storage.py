@@ -263,3 +263,54 @@ def test_swiss_rounds_must_be_added_in_order_and_only_after_completion(tmp_path)
             store.add_swiss_round("swiss", 2, round_two)
         with pytest.raises(ValueError, match="exceeds"):
             store.add_swiss_round("swiss", 3, round_two)
+
+
+
+@pytest.mark.parametrize("bye_value", [float("nan"), float("inf"), float("-inf")])
+def test_swiss_storage_rejects_non_finite_bye_values(tmp_path, bye_value):
+    from pytourney.swiss import generate_swiss_pairings
+
+    players = [Player(f"p{i}", f"Player {i}") for i in range(1, 6)]
+    with TournamentStore(tmp_path / f"non-finite-{str(bye_value)}.sqlite3") as store:
+        store.initialize()
+        store.create_tournament(
+            "swiss", "Swiss", TournamentFormat.SWISS, players, rounds=2,
+        )
+        pairings = generate_swiss_pairings(
+            store.players("swiss"), [], [], round_number=1, total_rounds=2,
+        )
+        with pytest.raises(ValueError, match="finite nonnegative"):
+            store.add_swiss_round("swiss", 1, pairings, bye_value=bye_value)
+        assert store.games("swiss") == []
+        assert store.byes("swiss") == []
+
+
+def test_initial_swiss_round_is_inserted_atomically(tmp_path):
+    from pytourney.swiss import generate_swiss_pairings
+
+    players = [Player(f"p{i}", f"Player {i}") for i in range(1, 6)]
+    with TournamentStore(tmp_path / "initial-atomic.sqlite3") as store:
+        store.initialize()
+        pairings = generate_swiss_pairings(
+            [
+                {"player_id": player.id, "name": player.name, "seed": seed}
+                for seed, player in enumerate(players, start=1)
+            ],
+            [], [], round_number=1, total_rounds=3, bye_value=0.75,
+        )
+        store.db.execute(
+            """CREATE TRIGGER reject_initial_bye BEFORE INSERT ON byes
+               BEGIN SELECT RAISE(ABORT, 'forced bye insert failure'); END"""
+        )
+        with pytest.raises(sqlite3.IntegrityError, match="forced bye insert failure"):
+            store.create_tournament(
+                "swiss", "Swiss", TournamentFormat.SWISS, players,
+                rounds=3, config={"bye_value": 0.75},
+                initial_swiss_pairings=pairings, bye_value=0.75,
+            )
+        assert store.tournaments() == []
+        assert store.db.execute(
+            "SELECT COUNT(*) FROM players WHERE tournament_id='swiss'"
+        ).fetchone()[0] == 0
+        assert store.games("swiss") == []
+        assert store.byes("swiss") == []
