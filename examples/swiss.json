@@ -1,0 +1,15 @@
+{
+  "id": "sample-swiss",
+  "name": "Sample Swiss",
+  "format": "swiss",
+  "rounds": 5,
+  "bye_value": 1.0,
+  "engines": [
+    {"id": "engine-a", "name": "Engine A", "executable": "/path/to/engine-a", "protocol": "uci"},
+    {"id": "engine-b", "name": "Engine B", "executable": "/path/to/engine-b", "protocol": "uci"},
+    {"id": "engine-c", "name": "Engine C", "executable": "/path/to/engine-c", "protocol": "uci"},
+    {"id": "engine-d", "name": "Engine D", "executable": "/path/to/engine-d", "protocol": "uci"},
+    {"id": "engine-e", "name": "Engine E", "executable": "/path/to/engine-e", "protocol": "uci"}
+  ],
+  "time_control": {"minutes": 5, "increment_seconds": 0}
+}

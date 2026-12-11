@@ -244,3 +244,51 @@ def test_equal_points_and_sonneborn_berger_share_a_rank(tmp_path):
         assert "1=. Beta" in report
         assert "1=. Gamma" in report
         assert "Equal ranks indicate identical points and Sonneborn-Berger scores" in report
+
+
+
+def test_swiss_cli_generates_rounds_after_completion_and_resumes(tmp_path, monkeypatch, capsys):
+    config = tmp_path / "swiss.json"
+    database = tmp_path / "swiss.sqlite3"
+    data = {
+        "id": "swiss",
+        "name": "Swiss test",
+        "format": "swiss",
+        "rounds": 3,
+        "engines": [
+            {"id": player, "name": f"Engine {player}", "executable": "/bin/true"}
+            for player in ("a", "b", "c", "d")
+        ],
+    }
+    config.write_text(json.dumps(data), encoding="utf-8")
+
+    assert main([str(database), "create", str(config)]) == 0
+    with TournamentStore(database) as store:
+        store.initialize()
+        assert store.latest_swiss_round("swiss") == 1
+        assert len(store.games("swiss")) == 2
+
+    assert main([str(database), "pairings"]) == 0
+    assert "Round 1, board" in capsys.readouterr().out
+
+    calls = []
+    def fake_game(_config, white, black, _pgn, _log):
+        calls.append((white.id, black.id))
+        return 0, "1-0"
+    monkeypatch.setattr("pytourney.cli.run_xboard_game", fake_game)
+
+    assert main([str(database), "run", "swiss", "--max-games", "2"]) == 0
+    with TournamentStore(database) as store:
+        store.initialize()
+        assert store.latest_swiss_round("swiss") == 2
+        assert sum(g["status"] == "completed" for g in store.games("swiss")) == 2
+        assert sum(g["status"] == "scheduled" for g in store.games("swiss")) == 2
+    assert len(calls) == 2
+
+    assert main([str(database), "run", "swiss"]) == 0
+    with TournamentStore(database) as store:
+        store.initialize()
+        assert store.latest_swiss_round("swiss") == 3
+        assert {g["status"] for g in store.games("swiss")} == {"completed"}
+        assert store.tournament("swiss")["status"] == "finished"
+    assert len(calls) == 6

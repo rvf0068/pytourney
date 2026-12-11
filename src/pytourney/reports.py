@@ -52,6 +52,9 @@ def format_crosstable(store: TournamentStore, tournament_id: str) -> str:
         lines.append(line)
 
     lines.extend(["", "Column numbers identify the engines in the leftmost column.", ""])
+    if store.tournament(tournament_id)["format"] == "swiss":
+        lines.append("Swiss byes contribute points but have no opponent in the crosstable.")
+        lines.append("")
     lines.append("Standings:")
     tie_counts = Counter(
         (float(row["points"]), float(row["sonneborn_berger"]))
@@ -84,13 +87,33 @@ def format_crosstable(store: TournamentStore, tournament_id: str) -> str:
 
 def format_pairings(store: TournamentStore, tournament_id: str) -> str:
     store.tournament(tournament_id)
+    tournament = store.tournament(tournament_id)
     players = {row["player_id"]: row["name"] for row in store.players(tournament_id)}
     lines = []
-    for game_number, game in enumerate(store.games(tournament_id), start=1):
-        result = f", {game['result']}" if game["result"] else ""
-        lines.append(
-            f"Game {game_number}: {players[game['white_id']]} - "
-            f"{players[game['black_id']]} "
-            f"[{game['status']}{result}]"
-        )
+    games = store.games(tournament_id)
+    if tournament["format"] == "swiss":
+        byes = store.byes(tournament_id)
+        entries = [(g["round_no"], g["board_no"], "game", g) for g in games]
+        entries.extend((b["round_no"], b["board_no"], "bye", b) for b in byes)
+        for round_no, board_no, kind, row in sorted(entries, key=lambda item: (item[0], item[1])):
+            if kind == "game":
+                result = f", {row['result']}" if row["result"] else ""
+                lines.append(
+                    f"Round {round_no}, board {board_no}: "
+                    f"{players[row['white_id']]} - {players[row['black_id']]} "
+                    f"[{row['status']}{result}]"
+                )
+            else:
+                lines.append(
+                    f"Round {round_no}, board {board_no}: {players[row['player_id']]} "
+                    f"- bye ({row['bye_type']}, {float(row['points']):.1f} pt)"
+                )
+    else:
+        for game_number, game in enumerate(games, start=1):
+            result = f", {game['result']}" if game["result"] else ""
+            lines.append(
+                f"Game {game_number}: {players[game['white_id']]} - "
+                f"{players[game['black_id']]} "
+                f"[{game['status']}{result}]"
+            )
     return "\n".join(lines) if lines else "No games scheduled."

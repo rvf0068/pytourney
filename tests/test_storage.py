@@ -28,7 +28,7 @@ def test_interrupted_games_do_not_count_until_completed(tmp_path):
         assert store.standings("t1")[0]["points"] == 1.0
 
 
-def test_schema_v1_migrates_to_v2(tmp_path):
+def test_schema_v1_migrates_to_v3(tmp_path):
     database = tmp_path / "old.sqlite3"
     with sqlite3.connect(database) as connection:
         connection.execute("CREATE TABLE schema_info(version INTEGER NOT NULL)")
@@ -40,9 +40,14 @@ def test_schema_v1_migrates_to_v2(tmp_path):
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
     with TournamentStore(database) as store:
         store.initialize()
-        assert store.schema_version() == 2
+        assert store.schema_version() == 3
         columns = {row["name"] for row in store.db.execute("PRAGMA table_info(tournaments)")}
+        game_columns = {row["name"] for row in store.db.execute("PRAGMA table_info(games)")}
         assert "config_json" in columns
+        assert {"float_type", "violations_json"} <= game_columns
+        assert store.db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='byes'"
+        ).fetchone() is not None
 
 
 def test_only_running_games_can_be_completed(tmp_path):
@@ -194,3 +199,67 @@ def test_database_lists_multiple_tournaments(tmp_path):
             [Player("x", "X-ray"), Player("y", "Yankee")],
         )
         assert [row["id"] for row in store.tournaments()] == ["one", "two"]
+
+
+
+def test_swiss_round_persists_allocated_bye_and_adds_points(tmp_path):
+    from pytourney.swiss import generate_swiss_pairings
+
+    players = [Player(f"p{i}", f"Player {i}") for i in range(1, 6)]
+    with TournamentStore(tmp_path / "swiss.sqlite3") as store:
+        store.initialize()
+        store.create_tournament(
+            "swiss", "Swiss", TournamentFormat.SWISS, players,
+            rounds=3, config={"bye_value": 0.75},
+        )
+        pairings = generate_swiss_pairings(
+            store.players("swiss"), store.games("swiss"), store.byes("swiss"),
+            round_number=1, total_rounds=3, bye_value=0.75,
+        )
+        store.add_swiss_round("swiss", 1, pairings, bye_value=0.75)
+
+        byes = store.byes("swiss")
+        assert len(byes) == 1
+        assert byes[0]["bye_type"] == "U"
+        assert byes[0]["points"] == 0.75
+        bye_standing = next(
+            row for row in store.standings("swiss") if row["player_id"] == byes[0]["player_id"]
+        )
+        assert bye_standing["points"] == 0.75
+        assert bye_standing["played"] == 0
+        assert bye_standing["byes"] == 1
+        assert not store.swiss_round_complete("swiss", 1)
+
+        for game in store.games("swiss"):
+            store.mark_game_running(
+                game["id"], pgn_path="game.pgn",
+                stdout_path="game.log", stderr_path="game.log",
+            )
+            store.complete_game(
+                game["id"], GameResult(game["white_id"], game["black_id"], "1-0")
+            )
+        assert store.swiss_round_complete("swiss", 1)
+        assert store.latest_swiss_round("swiss") == 1
+
+
+def test_swiss_rounds_must_be_added_in_order_and_only_after_completion(tmp_path):
+    from pytourney.swiss import generate_swiss_pairings
+
+    players = [Player(f"p{i}", f"Player {i}") for i in range(1, 5)]
+    with TournamentStore(tmp_path / "swiss-order.sqlite3") as store:
+        store.initialize()
+        store.create_tournament(
+            "swiss", "Swiss", TournamentFormat.SWISS, players, rounds=2,
+        )
+        round_one = generate_swiss_pairings(
+            store.players("swiss"), [], [], round_number=1, total_rounds=2,
+        )
+        store.add_swiss_round("swiss", 1, round_one)
+        round_two = generate_swiss_pairings(
+            store.players("swiss"), store.games("swiss"), store.byes("swiss"),
+            round_number=2, total_rounds=2,
+        )
+        with pytest.raises(ValueError, match="previous round is complete"):
+            store.add_swiss_round("swiss", 2, round_two)
+        with pytest.raises(ValueError, match="consecutively"):
+            store.add_swiss_round("swiss", 3, round_two)

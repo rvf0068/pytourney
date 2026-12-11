@@ -1,9 +1,8 @@
 # pytourney
 
 A Python successor to [`tourney-manager`](https://packages.debian.org/sid/games/tourney-manager)
-for managing chess-engine tournaments. The first development milestone is a
-round-robin manager that delegates engine communication and the live board to
-XBoard.
+for managing chess-engine tournaments. It delegates engine communication and
+the live board to XBoard, and supports both round-robin and Dutch Swiss events.
 
 ## Current scope
 
@@ -19,7 +18,7 @@ XBoard.
   run again. Games left scheduled are continued in order.
 - Per-game XBoard command and output logs, plus PGN files.
 
-Swiss tournament creation, round persistence, and execution are not yet implemented. A Dutch pairing adapter is available in `pytourney.swiss`: it reconstructs the state required by `caissify-pairings` and returns validated PyTourney pairing records. The adapter is a foundation for the subsequent Swiss tournament lifecycle work; it is not yet exposed by the CLI.
+Swiss tournaments use the FIDE Dutch pairing engine from `caissify-pairings`. The first round is generated at creation, and each subsequent round is generated automatically when the previous round is complete. Pairing-allocated byes are persisted separately and included in points. The round lifecycle is managed by PyTourney; XBoard is launched only for actual games.
 
 ## Requirements
 
@@ -39,9 +38,10 @@ python -m pip install -e '.[dev]'
 
 ## Quick start
 
-Copy `examples/round-robin.json` and edit engine executable paths, arguments,
-protocols, and working directories. The JSON format is intentionally simple
-so it can later be generated from an Org-mode engine catalogue.
+Copy `examples/round-robin.json` or `examples/swiss.json` and edit engine
+executable paths, arguments, protocols, and working directories. The JSON
+format is intentionally simple so it can later be generated from an Org-mode
+engine catalogue.
 
 ```bash
 # Create a database and schedule. A bare name gets the .sqlite3 extension.
@@ -80,24 +80,33 @@ crosstable is ordered by points and then Sonneborn-Berger score. If players
 remain tied on both criteria, they share a rank; initial seed is used only to
 make their display order deterministic.
 
-## Swiss pairing adapter
+## Swiss tournaments
 
-The first Swiss integration milestone uses the Dutch System engine supplied by
-[`caissify-pairings`](https://github.com/lexisvar/caissify_pairings). PyTourney
-does not copy or vendor that implementation; it declares the package as a
-separate, pinned runtime dependency.
+Set `"format": "swiss"` and provide `"rounds"` in the JSON configuration.
+The Dutch pairing system is used for every Swiss round. The number of rounds
+and the value awarded for a pairing-allocated bye can be set with `rounds`
+and `bye_value` (default `1.0`). All engine configuration fields and time
+controls are the same as for round-robin events.
 
-`build_dutch_pairing_state()` reconstructs cumulative scores, colours,
-float-history entries, bye eligibility, and previous opponents from player,
-completed-game, and bye records. `generate_swiss_pairings()` invokes the
-external Dutch engine and maps its integer pairing numbers back to PyTourney's
-string player IDs. It validates that every player appears exactly once and
-preserves bye, float, and absolute-criteria violation metadata.
+The first round is created with the tournament, so `pairings` can be used to
+inspect it before starting. Later rounds are generated only after every game
+in the current round has completed. A pairing-allocated bye is stored as a
+separate record, counts toward the player's points, and is not sent to XBoard.
+The Dutch adapter reconstructs scores, color histories, float histories,
+bye eligibility, and prior opponents from SQLite before generating a round.
 
-The adapter is deliberately separate from SQLite and XBoard. Dynamic round
-creation, bye persistence, and the Swiss runner will be implemented in a
-subsequent milestone. The Dutch engine requires complete float history from
-round 2 onward; this adapter derives it from each game's pre-round scores.
+For example, copy `examples/swiss.json`, edit the engine paths, and run:
+
+```bash
+pytourney club-cup create examples/swiss.json
+pytourney club-cup pairings
+pytourney club-cup run
+```
+
+A Swiss round's pairings are numbered by round and board. A bye appears as a
+pairing row but does not count as a played game. Interrupted and failed games
+retain the same recovery rules as round-robin games; a later round is never
+generated while a game in the current round is unfinished.
 
 ## Interruption and recovery
 
