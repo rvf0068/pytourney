@@ -194,7 +194,7 @@ def _run_tournament(store: TournamentStore, tournament_id: str, max_games: int |
                 return_code, result = run_xboard_game(config, white, black, pgn_path, log_path)
             except KeyboardInterrupt:
                 store.mark_game_interrupted(game["id"], "stopped by user (Ctrl-C)")
-                print("\\nStopped. The interrupted game will be replayed on the next run.")
+                print("\nStopped. The interrupted game will be replayed on the next run.")
                 store.set_tournament_status(tournament_id, TournamentStatus.PAUSED)
                 return 130
             if return_code == 0 and result in {"1-0", "0-1", "1/2-1/2"}:

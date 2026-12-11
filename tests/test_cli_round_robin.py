@@ -3,6 +3,7 @@ import json
 import pytest
 
 from pytourney.cli import main
+from pytourney.models import GameResult, Player, TournamentFormat
 from pytourney.storage import TournamentStore
 
 
@@ -210,3 +211,36 @@ def test_crosstable_matrix_uses_standings_order_and_shows_sb_for_ties(tmp_path):
         assert [line.split()[1] for line in rows] == ["Alpha", "Beta", "Gamma", "Delta"]
         assert "SB" in report.splitlines()[0]
         assert report.index("Beta") < report.index("Gamma")
+
+
+
+def test_run_output_numbers_games_consecutively(tmp_path, monkeypatch, capsys):
+    config = tmp_path / "numbered.json"
+    database = tmp_path / "numbered.sqlite3"
+    _config(config, tournament_id="numbered", games_per_pairing=1)
+    assert main(["--database", str(database), "create", str(config)]) == 0
+    capsys.readouterr()
+    monkeypatch.setattr("pytourney.cli.run_xboard_game", lambda *_args: (0, "1-0"))
+
+    assert main(["--database", str(database), "run", "numbered", "--max-games", "2"]) == 0
+    output = capsys.readouterr().out
+    assert "Game 1: Alpha - Beta" in output
+    assert "Game 2: Gamma - Alpha" in output
+    assert "Round " not in output
+
+
+def test_equal_points_and_sonneborn_berger_share_a_rank(tmp_path):
+    from pytourney.reports import format_crosstable
+
+    database = tmp_path / "tied.sqlite3"
+    with TournamentStore(database) as store:
+        store.initialize()
+        store.create_tournament(
+            "t1", "All tied", TournamentFormat.ROUND_ROBIN,
+            [Player("a", "Alpha"), Player("b", "Beta"), Player("c", "Gamma")],
+        )
+        report = format_crosstable(store, "t1")
+        assert "1=. Alpha" in report
+        assert "1=. Beta" in report
+        assert "1=. Gamma" in report
+        assert "Equal ranks indicate identical points and Sonneborn-Berger scores" in report

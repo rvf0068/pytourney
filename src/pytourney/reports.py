@@ -79,7 +79,7 @@ def format_crosstable(store: TournamentStore, tournament_id: str) -> str:
             "Equal ranks indicate identical points and Sonneborn-Berger scores; "
             "display order within a tie follows initial seed.",
         ])
-    return "\\n".join(lines)
+    return "\n".join(lines)
 
 
 def format_pairings(store: TournamentStore, tournament_id: str) -> str:
@@ -93,4 +93,4 @@ def format_pairings(store: TournamentStore, tournament_id: str) -> str:
             f"{players[game['black_id']]} "
             f"[{game['status']}{result}]"
         )
-    return "\\n".join(lines) if lines else "No games scheduled."
+    return "\n".join(lines) if lines else "No games scheduled."
