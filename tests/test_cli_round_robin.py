@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from pytourney.cli import main
 from pytourney.storage import TournamentStore
 
@@ -71,6 +73,17 @@ def test_failed_game_requires_explicit_retry(tmp_path, monkeypatch):
         store.initialize()
         assert store.tournament("failed")["status"] == "paused"
         assert store.games("failed")[0]["status"] == "failed"
+        assert store.games("failed")[1]["status"] == "scheduled"
+
+    # A later run must not skip the failed game and continue with later pairings.
+    calls = []
+    def should_not_run(*_args):
+        calls.append(True)
+        return 0, "1-0"
+    monkeypatch.setattr("pytourney.cli.run_xboard_game", should_not_run)
+    assert main(["--database", str(database), "run", "failed"]) == 2
+    assert calls == []
+
     assert main(["--database", str(database), "retry-failed", "failed"]) == 0
     monkeypatch.setattr("pytourney.cli.run_xboard_game", lambda *_args: (0, "1-0"))
     assert main(["--database", str(database), "run", "failed"]) == 0
@@ -110,4 +123,14 @@ def test_reports_reject_unknown_tournament_ids(tmp_path, capsys):
     assert main(["--database", str(database), "pairings", "missing"]) == 2
     assert "unknown tournament" in capsys.readouterr().err
     assert main(["--database", str(database), "crosstable", "missing"]) == 2
+    assert "unknown tournament" in capsys.readouterr().err
+
+
+
+def test_retry_failed_rejects_unknown_tournament(tmp_path, capsys):
+    database = tmp_path / "unknown-retry.sqlite3"
+    with TournamentStore(database) as store:
+        store.initialize()
+
+    assert main(["--database", str(database), "retry-failed", "missing"]) == 2
     assert "unknown tournament" in capsys.readouterr().err

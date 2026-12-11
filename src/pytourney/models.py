@@ -41,7 +41,7 @@ class GameResult:
     pgn_path: str | None = None
 
 
-VALID_RESULTS = {"1-0", "0-1", "1/2-1/2", "*"}
+VALID_RESULTS = {"1-0", "0-1", "1/2-1/2"}
 
 
 def validate_result(result: str) -> None:

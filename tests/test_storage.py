@@ -97,3 +97,56 @@ def test_database_path_is_canonicalized_for_runner_lock(tmp_path):
             second.initialize()
             assert first.path == second.path
             assert first.path.is_absolute()
+
+
+
+def test_replace_tournament_is_atomic_if_schedule_insert_fails(tmp_path):
+    database = tmp_path / "atomic.sqlite3"
+    with TournamentStore(database) as store:
+        store.initialize()
+        players = [Player("a", "Alpha"), Player("b", "Beta")]
+        store.create_tournament(
+            "t1", "Original", TournamentFormat.ROUND_ROBIN, players,
+            config={"revision": "original"},
+            schedule=[ScheduledGame(1, 1, "a", "b")],
+        )
+        original_games = store.games("t1")
+
+        invalid_schedule = [
+            ScheduledGame(1, 1, "a", "b"),
+            ScheduledGame(1, 1, "b", "a"),
+        ]
+        with pytest.raises(sqlite3.IntegrityError):
+            store.create_tournament(
+                "t1", "Replacement", TournamentFormat.ROUND_ROBIN, players,
+                config={"revision": "replacement"},
+                schedule=invalid_schedule, replace_existing=True,
+            )
+
+        saved = store.tournament("t1")
+        assert saved["name"] == "Original"
+        assert saved["config"] == {"revision": "original"}
+        assert store.games("t1") == original_games
+
+
+def test_requeue_failed_games_rejects_unknown_tournament(tmp_path):
+    with TournamentStore(tmp_path / "retry-unknown.sqlite3") as store:
+        store.initialize()
+        with pytest.raises(KeyError, match="unknown tournament"):
+            store.requeue_failed_games("missing")
+
+
+def test_unfinished_result_is_not_a_valid_completed_result(tmp_path):
+    with TournamentStore(tmp_path / "unfinished.sqlite3") as store:
+        store.initialize()
+        store.create_tournament(
+            "t1", "Unfinished", TournamentFormat.ROUND_ROBIN,
+            [Player("a", "Alpha"), Player("b", "Beta")],
+        )
+        game_id = store.add_game("t1", 1, 1, "a", "b")
+        store.mark_game_running(
+            game_id, pgn_path="game.pgn", stdout_path="game.log", stderr_path="game.log"
+        )
+        with pytest.raises(ValueError, match="invalid chess result"):
+            store.complete_game(game_id, GameResult("a", "b", "*"))
+        assert store.games("t1")[0]["status"] == "running"

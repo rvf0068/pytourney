@@ -123,6 +123,8 @@ class TournamentStore:
         players: Iterable[Player],
         rounds: int | None = None,
         config: dict | None = None,
+        schedule: Iterable[ScheduledGame] | None = None,
+        replace_existing: bool = False,
     ) -> None:
         player_list = list(players)
         if len(player_list) < 2:
@@ -132,18 +134,44 @@ class TournamentStore:
         if tournament_format is TournamentFormat.SWISS:
             if rounds is None or rounds < 1:
                 raise ValueError("a Swiss tournament requires rounds >= 1")
+
+        game_list = list(schedule) if schedule is not None else []
+        player_ids = {player.id for player in player_list}
+        for game in game_list:
+            if game.white_id not in player_ids or game.black_id not in player_ids:
+                raise ValueError("schedule contains a player not registered in the tournament")
+            if game.white_id == game.black_id:
+                raise ValueError("a player cannot play against itself")
+
+        config_json = json.dumps(config or {}, ensure_ascii=False)
+        # Replacement and full schedule insertion must succeed or roll back together.
         with self.db:
+            existing = self.db.execute(
+                "SELECT 1 FROM tournaments WHERE id=?", (tournament_id,)
+            ).fetchone()
+            if existing and not replace_existing:
+                raise ValueError(
+                    f"tournament {tournament_id!r} already exists; "
+                    "use --replace to recreate it"
+                )
+            if replace_existing:
+                self.db.execute("DELETE FROM tournaments WHERE id=?", (tournament_id,))
             self.db.execute(
                 """INSERT INTO tournaments(id, name, format, rounds, status, config_json)
                    VALUES (?, ?, ?, ?, ?, ?)""",
                 (tournament_id, name, tournament_format.value, rounds,
-                 TournamentStatus.CREATED.value,
-                 json.dumps(config or {}, ensure_ascii=False)),
+                 TournamentStatus.CREATED.value, config_json),
             )
             self.db.executemany(
                 "INSERT INTO players(tournament_id, player_id, name, seed) VALUES (?, ?, ?, ?)",
                 [(tournament_id, player.id, player.name, seed)
                  for seed, player in enumerate(player_list, start=1)],
+            )
+            self.db.executemany(
+                """INSERT INTO games(tournament_id, round_no, board_no, white_id, black_id, status)
+                   VALUES (?, ?, ?, ?, ?, 'scheduled')""",
+                [(tournament_id, game.round_no, game.board_no, game.white_id, game.black_id)
+                 for game in game_list],
             )
 
     def add_schedule(self, tournament_id: str, games: Iterable[ScheduledGame]) -> None:
@@ -228,6 +256,7 @@ class TournamentStore:
 
     def requeue_failed_games(self, tournament_id: str) -> int:
         """Make failed games eligible for another attempt after diagnosis."""
+        self.tournament(tournament_id)
         with self.db:
             cursor = self.db.execute(
                 """UPDATE games SET status='scheduled', result=NULL, termination=NULL,

@@ -42,12 +42,6 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _create_from_config(store: TournamentStore, path: Path, replace: bool) -> None:
     config = TournamentConfig.from_file(path)
-    existing = store.db.execute("SELECT 1 FROM tournaments WHERE id=?", (config.id,)).fetchone()
-    if existing:
-        if not replace:
-            raise ValueError(f"tournament {config.id!r} already exists; use --replace to recreate it")
-        with store.db:
-            store.db.execute("DELETE FROM tournaments WHERE id=?", (config.id,))
     raw = json.loads(path.read_text(encoding="utf-8"))
     config_dir = path.expanduser().resolve().parent
     for engine_item in raw["engines"]:
@@ -57,18 +51,19 @@ def _create_from_config(store: TournamentStore, path: Path, replace: bool) -> No
             if not directory.is_absolute():
                 directory = config_dir / directory
             engine_item["working_directory"] = str(directory.resolve())
+    schedule = generate_round_robin(
+        [engine.id for engine in config.engines],
+        games_per_pairing=config.games_per_pairing,
+    )
     store.create_tournament(
         config.id,
         config.name,
         TournamentFormat.ROUND_ROBIN,
         [Player(engine.id, engine.name) for engine in config.engines],
         config=raw,
+        schedule=schedule,
+        replace_existing=replace,
     )
-    schedule = generate_round_robin(
-        [engine.id for engine in config.engines],
-        games_per_pairing=config.games_per_pairing,
-    )
-    store.add_schedule(config.id, schedule)
     print(f"Created {config.name!r}: {len(config.engines)} engines, "
           f"{len({g.round_no for g in schedule})} rounds, {len(schedule)} games.")
 
@@ -102,6 +97,14 @@ def _run_tournament(store: TournamentStore, tournament_id: str, max_games: int |
     recovered = store.recover_running_games(tournament_id)
     if recovered:
         print(f"Recovered {recovered} unfinished game(s); they will be replayed.")
+
+    failed_games = [game for game in store.games(tournament_id) if game["status"] == "failed"]
+    if failed_games:
+        store.set_tournament_status(tournament_id, TournamentStatus.PAUSED)
+        raise RuntimeError(
+            f"{len(failed_games)} failed game(s) block this tournament; "
+            "inspect their logs and use 'retry-failed' before running again"
+        )
 
     completed_this_run = 0
     store.set_tournament_status(tournament_id, TournamentStatus.RUNNING)
@@ -187,6 +190,7 @@ def main(argv: list[str] | None = None) -> int:
             elif args.command == "crosstable":
                 print(format_crosstable(store, args.tournament_id))
             elif args.command == "retry-failed":
+                store.tournament(args.tournament_id)
                 count = store.requeue_failed_games(args.tournament_id)
                 if count:
                     store.set_tournament_status(args.tournament_id, TournamentStatus.PAUSED)
