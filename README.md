@@ -116,7 +116,7 @@ generated while a game in the current round is unfinished.
 
 ## Knockout tournaments
 
-Set `"format": "knockout"` and provide a power-of-two number of engines. The input order is the seed order and determines a standard seeded bracket. `games_per_pairing` sets the number of games in each match; colors alternate from game to game. If the match is tied after the configured games, PyTourney schedules sudden-death games, alternating colors, until one player wins a game. Winners advance automatically after every match in the round has been decided. The final match determines the tournament champion. Knockout matches and individual games are persisted separately, so normal interruption, resume, and failed-game handling apply.
+Set `"format": "knockout"` and provide a power-of-two number of engines (2, 4, 8, 16, ...). The input order is the seed order and determines a standard seeded bracket. `games_per_pairing` sets the number of games in each match; colors alternate from game to game. If the match is tied after the configured games, PyTourney schedules sudden-death games, alternating colors, until one player wins a game. Winners advance automatically after every match in the round has been decided. The final match determines the tournament champion. Knockout matches and individual games are persisted separately, so normal interruption, resume, and failed-game handling apply.
 
 ## Interruption and recovery
 

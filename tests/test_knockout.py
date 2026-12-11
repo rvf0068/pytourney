@@ -107,3 +107,20 @@ def test_knockout_migration_v3_preserves_existing_tournaments(tmp_path):
             initial_knockout_pairings=generate_knockout_pairings(["a","b"]), games_per_match=1)
         assert len(store.games("ko")) == 1
 
+
+def test_knockout_status_reports_round_and_match_progress(tmp_path, capsys):
+    config = tmp_path / "knockout-status.json"
+    database = tmp_path / "knockout-status.sqlite3"
+    data = {
+        "id": "ko-status", "name": "Knockout status", "format": "knockout",
+        "engines": [
+            {"id": player, "name": player, "executable": "/bin/true"}
+            for player in ("a", "b")
+        ],
+    }
+    config.write_text(json.dumps(data))
+    assert main([str(database), "create", str(config)]) == 0
+    assert main([str(database), "status", "ko-status"]) == 0
+    output = capsys.readouterr().out
+    assert "Rounds: 1/1" in output
+    assert "matches decided=0/1" in output

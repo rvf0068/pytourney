@@ -418,6 +418,13 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 if tournament["format"] == "swiss":
                     print(f"Rounds: {store.latest_swiss_round(tournament_id)}/{tournament['rounds']}; byes={bye_count}")
+                elif tournament["format"] == "knockout":
+                    matches = store.knockout_matches(tournament_id)
+                    current_round = max((m["round_no"] for m in matches), default=0)
+                    print(
+                        f"Rounds: {current_round}/{tournament['rounds']}; "
+                        f"matches decided={sum(m['status'] == 'completed' for m in matches)}/{len(matches)}"
+                    )
             elif args.command == "pairings":
                 print(format_pairings(store, tournament_id))
             elif args.command == "crosstable":

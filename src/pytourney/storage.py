@@ -120,7 +120,7 @@ class TournamentStore:
     def initialize(self) -> None:
         self.db.executescript(_SCHEMA)
         current = self.db.execute("SELECT version FROM schema_info LIMIT 1").fetchone()
-        migrating_v3 = current is not None and int(current["version"]) == 3
+        migrating_v3 = current is not None and int(current["version"]) <= 3
         if migrating_v3:
             self.db.execute("PRAGMA foreign_keys = OFF")
         with self.db:
