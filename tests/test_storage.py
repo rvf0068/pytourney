@@ -150,3 +150,47 @@ def test_unfinished_result_is_not_a_valid_completed_result(tmp_path):
         with pytest.raises(ValueError, match="invalid chess result"):
             store.complete_game(game_id, GameResult("a", "b", "*"))
         assert store.games("t1")[0]["status"] == "running"
+
+
+
+def test_standings_use_sonneborn_berger_to_break_points_ties(tmp_path):
+    with TournamentStore(tmp_path / "sonneborn.sqlite3") as store:
+        store.initialize()
+        store.create_tournament(
+            "t1", "Sonneborn-Berger", TournamentFormat.ROUND_ROBIN,
+            [Player("a", "Alpha"), Player("b", "Beta"),
+             Player("c", "Gamma"), Player("d", "Delta")],
+        )
+        results = [
+            ("a", "b", "1-0"), ("a", "b", "1-0"),
+            ("b", "c", "1-0"), ("b", "c", "1-0"),
+            ("c", "d", "1-0"), ("c", "d", "1-0"),
+            ("a", "d", "1-0"), ("a", "d", "1-0"),
+        ]
+        for round_no, (white, black, result) in enumerate(results, start=1):
+            game_id = store.add_game("t1", round_no, 1, white, black)
+            store.mark_game_running(
+                game_id, pgn_path="game.pgn", stdout_path="game.log", stderr_path="game.log"
+            )
+            store.complete_game(game_id, GameResult(white, black, result))
+
+        standings = store.standings("t1")
+        assert [(row["player_id"], row["points"]) for row in standings] == [
+            ("a", 4.0), ("b", 2.0), ("c", 2.0), ("d", 0.0)
+        ]
+        assert standings[1]["sonneborn_berger"] == 4.0
+        assert standings[2]["sonneborn_berger"] == 0.0
+
+
+def test_database_lists_multiple_tournaments(tmp_path):
+    with TournamentStore(tmp_path / "multiple.sqlite3") as store:
+        store.initialize()
+        store.create_tournament(
+            "one", "First", TournamentFormat.ROUND_ROBIN,
+            [Player("a", "Alpha"), Player("b", "Beta")],
+        )
+        store.create_tournament(
+            "two", "Second", TournamentFormat.ROUND_ROBIN,
+            [Player("x", "X-ray"), Player("y", "Yankee")],
+        )
+        assert [row["id"] for row in store.tournaments()] == ["one", "two"]
