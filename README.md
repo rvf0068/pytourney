@@ -1,6 +1,6 @@
 # pytourney
 
-A Python successor to [\`tourney-manager\`](https://packages.debian.org/sid/games/tourney-manager)
+A Python successor to [`tourney-manager`](https://packages.debian.org/sid/games/tourney-manager)
 for managing chess-engine tournaments. The first development milestone is a
 round-robin manager that delegates engine communication and the live board to
 XBoard.
@@ -29,19 +29,19 @@ Swiss pairings are **not yet implemented**.
 
 ## Install
 
-\`\`\`bash
+```bash
 python -m venv .venv
 source .venv/bin/activate
 python -m pip install -e '.[dev]'
-\`\`\`
+```
 
 ## Quick start
 
-Copy \`examples/round-robin.json\` and edit engine executable paths, arguments,
+Copy `examples/round-robin.json` and edit engine executable paths, arguments,
 protocols, and working directories. The JSON format is intentionally simple
 so it can later be generated from an Org-mode engine catalogue.
 
-\`\`\`bash
+```bash
 # Create the database and schedule.
 pytourney --database engines.sqlite3 create examples/round-robin.json
 
@@ -58,20 +58,20 @@ pytourney --database engines.sqlite3 status sample-rr
 # After investigating a failed game and correcting its cause:
 pytourney --database engines.sqlite3 retry-failed sample-rr
 pytourney --database engines.sqlite3 run sample-rr
-\`\`\`
+```
 
 The tournament configuration is stored in SQLite, so the original JSON file is
 not needed to resume. The default number of games per pairing is two (one game
-with each engine as White); set \`games_per_pairing\` to \`1\` for a single game
+with each engine as White); set `games_per_pairing` to `1` for a single game
 per pairing. The sample uses two games and is only a configuration example;
 replace the placeholder engine with an installed engine before running it.
 
 ## Interruption and recovery
 
 Press Ctrl-C while a game is running. XBoard is terminated, that game is marked
-\`interrupted\`, and the tournament is paused. On the next \`run\` command, the
+`interrupted`, and the tournament is paused. On the next `run` command, the
 interrupted game is replayed; completed games are never replayed. If the
-computer or process exits unexpectedly, games left in the \`running\` state are
+computer or process exits unexpectedly, games left in the `running` state are
 recovered as interrupted on the next run. Only one runner for a database may
 run at a time.
 
@@ -80,27 +80,27 @@ commit. In that narrow case the game is replayed rather than trusting a PGN
 whose completion was not committed. This favors avoiding false completed
 results over avoiding a possible duplicate attempt. Failed games are not
 silently counted as completed: the tournament remains paused. After diagnosing
-and correcting the cause, use \`retry-failed\` and then \`run\` to try those games
+and correcting the cause, use `retry-failed` and then `run` to try those games
 again.
 
 ## Configuration fields
 
-- \`id\`, \`name\`: stable tournament identifier and display name.
-- \`engines\`: each engine has \`id\`, \`name\`, \`executable\`; optional \`args\`,
-  \`working_directory\`, and \`protocol\` (\`xboard\` or \`uci\`).
-- \`xboard\`: XBoard executable (default \`xboard\`).
-- \`xboard_args\`: additional XBoard arguments.
-- \`games_per_pairing\`: default \`2\`.
-- \`time_control.minutes\`, \`increment_seconds\`, \`moves_per_session\`.
+- `id`, `name`: stable tournament identifier and display name.
+- `engines`: each engine has `id`, `name`, `executable`; optional `args`,
+  `working_directory`, and `protocol` (`xboard` or `uci`).
+- `xboard`: XBoard executable (default `xboard`).
+- `xboard_args`: additional XBoard arguments.
+- `games_per_pairing`: default `2`.
+- `time_control.minutes`, `increment_seconds`, `moves_per_session`.
 
-Engine commands are passed to XBoard as command strings. \`args\` must therefore
+Engine commands are passed to XBoard as command strings. `args` must therefore
 be a list of individual command-line arguments; do not put shell syntax in it.
 
 ## Development and CI
 
-\`\`\`bash
+```bash
 pytest
-\`\`\`
+```
 
 GitHub Actions runs the test suite on Python 3.11 and 3.13 for pushes and pull
 requests. The tests cover schedule completeness, color balance and reversal,

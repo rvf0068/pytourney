@@ -17,12 +17,10 @@ class ScheduledGame:
 def generate_round_robin(
     player_ids: Sequence[str], *, games_per_pairing: int = 2
 ) -> list[ScheduledGame]:
-    """Return a complete single round-robin schedule.
+    """Return a complete round-robin schedule with balanced colors.
 
-    Every unordered pair meets exactly ``games_per_pairing`` times. When that
-    value is even, the schedule alternates colors within each pairing. For an
-    odd number of players, one player receives a bye in each round.
-
+    Each leg is a complete RR cycle; odd-numbered legs reverse all colors.
+    For an odd number of players, one player receives a bye in every round.
     The schedule is deterministic: input order determines the initial seeds.
     """
     players = list(player_ids)
@@ -30,7 +28,7 @@ def generate_round_robin(
         raise ValueError("a round-robin tournament needs at least two players")
     if len(set(players)) != len(players):
         raise ValueError("player IDs must be unique")
-    if games_per_pairing < 1:
+    if isinstance(games_per_pairing, bool) or games_per_pairing < 1:
         raise ValueError("games_per_pairing must be at least 1")
 
     ring: list[str | None] = players.copy()
@@ -56,31 +54,37 @@ def generate_round_robin(
                 return i == special
             return j == special
         modulus = len(players) - 1
-        return (j - i) % modulus <= (moduls - 1) // 2
+        return (j - i) % modulus <= (modulus - 1) // 2
+
     games: list[ScheduledGame] = []
-    rounds = len(ring) - 1
+    rounds_per_leg = len(ring) - 1
     half = len(ring) // 2
 
-    for round_index in range(rounds):
-        board_no = 0
-        for board_index in range(half):
-            first = ring[board_index]
-            second = ring[-1 - board_index]
-            if first is None or second is None:
-                continue
+    # A player must never be assigned two games in the same round. Each extra
+    # leg gets a complete cycle and alternate legs reverse colors.
+    for leg in range(games_per_pairing):
+        leg_ring = ring.copy()
+        for round_index in range(rounds_per_leg):
+            board_no = 0
+            for board_index in range(half):
+                first = leg_ring[board_index]
+                second = leg_ring[-1 - board_index]
+                if first is None or second is None:
+                    continue
 
-            base_orientation = first_is_white(first, second)
-            for leg in range(games_per_pairing):
+                first_white = first_is_white(first, second)
                 if leg % 2:
-                    white, black = (second, first) if base_orientation else (first, second)
-                else:
-                    white, black = (first, second) if base_orientation else (second, first)
+                    first_white = not first_white
+                white, black = (first, second) if first_white else (second, first)
                 board_no += 1
                 games.append(
-                    ScheduledGame(round_index + 1, board_no, white, black)
+                    ScheduledGame(
+                        leg * rounds_per_leg + round_index + 1,
+                        board_no,
+                        white,
+                        black,
+                    )
                 )
-
-        # Keep the first player fixed and rotate the remainder one position.
-        ring = [ring[0], ring[-1], *ring[1:-1]]
+            leg_ring = [leg_ring[0], leg_ring[-1], *leg_ring[1:-1]]
 
     return games
