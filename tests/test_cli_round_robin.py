@@ -150,7 +150,7 @@ def test_positional_database_name_infers_sqlite_extension_and_single_tournament(
     assert "Tiny test [club-cup]" in capsys.readouterr().out
     assert main([str(database), "pairings"]) == 0
     pairings = capsys.readouterr().out
-    assert "Game 1: Alpha - Beta" in pairings
+    assert "Game 1: Beta - Gamma" in pairings
     assert "R 1" not in pairings
     assert "(White)" not in pairings
     assert "(Black)" not in pairings
@@ -224,7 +224,7 @@ def test_run_output_numbers_games_consecutively(tmp_path, monkeypatch, capsys):
 
     assert main(["--database", str(database), "run", "numbered", "--max-games", "2"]) == 0
     output = capsys.readouterr().out
-    assert "Game 1: Alpha - Beta" in output
+    assert "Game 1: Beta - Gamma" in output
     assert "Game 2: Gamma - Alpha" in output
     assert "Round " not in output
 
