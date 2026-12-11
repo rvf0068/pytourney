@@ -1,0 +1,35 @@
+{
+  "id": "sample-rr",
+  "name": "Sample round-robin",
+  "format": "round_robin",
+  "games_per_pairing": 2,
+  "xboard": "/usr/games/xboard",
+  "xboard_args": [],
+  "time_control": {
+    "minutes": 5,
+    "increment_seconds": 0,
+    "moves_per_session": 0
+  },
+  "engines": [
+    {
+      "id": "crafty",
+      "name": "Crafty 23.4",
+      "executable": "/usr/games/crafty",
+      "args": [
+        "logpath=/tmp",
+        "bookpath=/usr/share/crafty/",
+        "tbpath=/home/rafael/Documents/chess/nalimov/"
+      ],
+      "working_directory": "/usr/games",
+      "protocol": "xboard"
+    },
+    {
+      "id": "another-engine",
+      "name": "Another engine",
+      "executable": "/usr/games/another-engine",
+      "args": [],
+      "working_directory": "/usr/games",
+      "protocol": "xboard"
+    }
+  ]
+}
