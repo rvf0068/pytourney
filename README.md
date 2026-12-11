@@ -128,6 +128,9 @@ again.
 ## Configuration fields
 
 - `id`, `name`: stable tournament identifier and display name.
+- `format`: `round_robin` (default) or `swiss`.
+- `rounds`: required for Swiss tournaments.
+- `bye_value`: points for a pairing-allocated Swiss bye (default `1.0`).
 - `engines`: each engine has `id`, `name`, `executable`; optional `args`,
   `working_directory`, and `protocol` (`xboard` or `uci`).
 - `xboard`: XBoard executable (default `xboard`).
@@ -146,8 +149,9 @@ pytest
 
 GitHub Actions runs the test suite on Python 3.11 and 3.13 for pushes and pull
 requests. The tests cover schedule completeness, color balance and reversal,
-configuration/CLI creation, crosstable output, interruption/resumption,
-failed-game retry, SQLite concurrent reads, and XBoard execution with a fake
+configuration/CLI creation, Swiss state reconstruction and round progression,
+bye accounting, crosstable output, interruption/resumption, failed-game retry,
+SQLite migrations and concurrent reads, and XBoard execution with a fake
 executable. They do not require real chess engines or a graphical desktop.
 
 ## License
