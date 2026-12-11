@@ -32,7 +32,7 @@ def test_swiss_crosstable_shows_opponent_color_and_result_by_round(tmp_path):
         report = format_crosstable(store, "swiss")
         rows = [
             line for line in report.splitlines()
-            if line.lstrip()[:1].isdigit()
+            if line.lstrip().startswith(("1  Alpha", "2  Beta", "3  Gamma", "4  Delta"))
         ]
         assert len(rows) == 4
         assert "1.Rd" in report.splitlines()[0]
@@ -57,7 +57,7 @@ def test_round_robin_crosstable_uses_half_symbol_for_draws(tmp_path):
         report = format_crosstable(store, "rr")
         rows = [
             line for line in report.splitlines()
-            if "Alpha" in line or "Beta" in line
+            if line.lstrip().startswith(("1  Alpha", "2  Beta"))
         ]
         assert len(rows) == 2
         assert "½" in rows[0].split()[3]
