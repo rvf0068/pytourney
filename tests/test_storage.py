@@ -85,3 +85,15 @@ def test_crosstable_can_be_read_from_second_connection(tmp_path):
             reader.initialize()
             assert {row["points"] for row in reader.standings("t1")} == {0.0, 1.0}
             assert reader.crosstable_data("t1")[1][("a", "b")] == 1.0
+
+
+
+def test_database_path_is_canonicalized_for_runner_lock(tmp_path):
+    relative_spelling = tmp_path / "." / "state.sqlite3"
+    canonical_spelling = tmp_path / "state.sqlite3"
+    with TournamentStore(relative_spelling) as first:
+        first.initialize()
+        with TournamentStore(canonical_spelling) as second:
+            second.initialize()
+            assert first.path == second.path
+            assert first.path.is_absolute()

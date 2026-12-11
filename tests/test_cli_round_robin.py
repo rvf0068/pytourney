@@ -78,3 +78,36 @@ def test_failed_game_requires_explicit_retry(tmp_path, monkeypatch):
         store.initialize()
         assert store.tournament("failed")["status"] == "finished"
         assert store.games("failed")[0]["status"] == "completed"
+
+
+
+def test_failed_game_stops_run_before_attempting_later_games(tmp_path, monkeypatch):
+    config_path = tmp_path / "stop-on-failure.json"
+    database = tmp_path / "stop-on-failure.sqlite3"
+    _config(config_path, "stop-on-failure", games_per_pairing=1)
+    assert main(["--database", str(database), "create", str(config_path)]) == 0
+
+    calls = []
+    def fail_first(_config, white, black, _pgn, _log):
+        calls.append((white.id, black.id))
+        return 127, None
+
+    monkeypatch.setattr("pytourney.cli.run_xboard_game", fail_first)
+    assert main(["--database", str(database), "run", "stop-on-failure"]) == 0
+    assert len(calls) == 1
+    with TournamentStore(database) as store:
+        store.initialize()
+        statuses = [game["status"] for game in store.games("stop-on-failure")]
+        assert statuses.count("failed") == 1
+        assert statuses.count("scheduled") == 2
+
+
+def test_reports_reject_unknown_tournament_ids(tmp_path, capsys):
+    database = tmp_path / "reports.sqlite3"
+    with TournamentStore(database) as store:
+        store.initialize()
+
+    assert main(["--database", str(database), "pairings", "missing"]) == 2
+    assert "unknown tournament" in capsys.readouterr().err
+    assert main(["--database", str(database), "crosstable", "missing"]) == 2
+    assert "unknown tournament" in capsys.readouterr().err

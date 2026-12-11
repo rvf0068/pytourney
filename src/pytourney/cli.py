@@ -142,6 +142,8 @@ def _run_tournament(store: TournamentStore, tournament_id: str, max_games: int |
                     f"XBoard exit={return_code}; no decisive/drawn Result tag in {pgn_path}",
                 )
                 print(f"  Failed: XBoard exit={return_code}; inspect {log_path}", file=sys.stderr)
+                # A failed XBoard/engine invocation needs diagnosis before proceeding.
+                break
     except Exception:
         store.set_tournament_status(tournament_id, TournamentStatus.PAUSED)
         raise
@@ -190,7 +192,7 @@ def main(argv: list[str] | None = None) -> int:
                     store.set_tournament_status(args.tournament_id, TournamentStatus.PAUSED)
                 print(f"Requeued {count} failed game(s).")
             elif args.command == "run":
-                lock_path = Path(str(args.database) + ".run-lock")
+                lock_path = Path(f"{store.path}.run-lock")
                 lock_path.parent.mkdir(parents=True, exist_ok=True)
                 with lock_path.open("w") as lock_file:
                     try:

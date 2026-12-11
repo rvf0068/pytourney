@@ -6,6 +6,7 @@ from .storage import TournamentStore
 
 
 def format_crosstable(store: TournamentStore, tournament_id: str) -> str:
+    store.tournament(tournament_id)
     players, scores = store.crosstable_data(tournament_id)
     standings = {row["player_id"]: row for row in store.standings(tournament_id)}
     short_names = [str(i) for i in range(1, len(players) + 1)]
@@ -46,6 +47,7 @@ def format_crosstable(store: TournamentStore, tournament_id: str) -> str:
 
 
 def format_pairings(store: TournamentStore, tournament_id: str) -> str:
+    store.tournament(tournament_id)
     players = {row["player_id"]: row["name"] for row in store.players(tournament_id)}
     lines = []
     for game in store.games(tournament_id):

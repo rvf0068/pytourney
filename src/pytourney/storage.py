@@ -59,7 +59,8 @@ CREATE INDEX IF NOT EXISTS games_by_tournament_status
 
 class TournamentStore:
     def __init__(self, path: str | Path):
-        self.path = Path(path)
+        # Normalize relative paths and symlinks so every invocation locks the same database.
+        self.path = Path(path).expanduser().resolve()
         self.connection: sqlite3.Connection | None = None
 
     def __enter__(self) -> "TournamentStore":
