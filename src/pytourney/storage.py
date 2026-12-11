@@ -227,6 +227,13 @@ class TournamentStore:
         value["config"] = json.loads(value.pop("config_json"))
         return value
 
+    def tournaments(self) -> list[dict]:
+        """List tournaments stored in this database, oldest first."""
+        return [dict(row) for row in self.db.execute(
+            """SELECT id, name, format, status FROM tournaments
+               ORDER BY created_at, id"""
+        )]
+
     def players(self, tournament_id: str) -> list[dict]:
         return [dict(row) for row in self.db.execute(
             "SELECT player_id, name, seed FROM players WHERE tournament_id=? ORDER BY seed",
@@ -313,37 +320,67 @@ class TournamentStore:
                 raise RuntimeError(f"game {game_id} is not running")
 
     def standings(self, tournament_id: str) -> list[dict[str, object]]:
+        """Return standings ordered by points, then Sonneborn-Berger score."""
         self.tournament(tournament_id)
         players = self.players(tournament_id)
         table = {
             row["player_id"]: {
                 "player_id": row["player_id"], "name": row["name"], "seed": row["seed"],
                 "played": 0, "wins": 0, "draws": 0, "losses": 0, "points": 0.0,
+                "sonneborn_berger": 0.0,
             } for row in players
+        }
+        points_against: dict[str, dict[str, float]] = {
+            player_id: {} for player_id in table
         }
         for game in self.db.execute(
             "SELECT white_id, black_id, result FROM games WHERE tournament_id=? AND status='completed'",
             (tournament_id,),
         ):
-            white, black, result = table[game["white_id"]], table[game["black_id"]], game["result"]
+            white_id, black_id, result = game["white_id"], game["black_id"], game["result"]
+            white, black = table[white_id], table[black_id]
             white["played"] += 1
             black["played"] += 1
             if result == "1-0":
+                white_points, black_points = 1.0, 0.0
                 white["wins"] += 1
                 black["losses"] += 1
-                white["points"] += 1.0
             elif result == "0-1":
+                white_points, black_points = 0.0, 1.0
                 black["wins"] += 1
                 white["losses"] += 1
-                black["points"] += 1.0
             elif result == "1/2-1/2":
+                white_points = black_points = 0.5
                 white["draws"] += 1
                 black["draws"] += 1
-                white["points"] += 0.5
-                black["points"] += 0.5
+            else:
+                # Completed games are constrained to valid results by complete_game.
+                continue
+            white["points"] += white_points
+            black["points"] += black_points
+            points_against[white_id][black_id] = (
+                points_against[white_id].get(black_id, 0.0) + white_points
+            )
+            points_against[black_id][white_id] = (
+                points_against[black_id].get(white_id, 0.0) + black_points
+            )
+
+        # Each point scored against an opponent is weighted by that opponent's
+        # final tournament score. A win contributes one opponent score; a draw
+        # contributes half, including when two games are played per pairing.
+        for player_id, row in table.items():
+            row["sonneborn_berger"] = sum(
+                score * float(table[opponent_id]["points"])
+                for opponent_id, score in points_against[player_id].items()
+            )
+
         return sorted(
             table.values(),
-            key=lambda row: (-float(row["points"]), int(row["seed"])),
+            key=lambda row: (
+                -float(row["points"]),
+                -float(row["sonneborn_berger"]),
+                int(row["seed"]),
+            ),
         )
 
     def crosstable_data(

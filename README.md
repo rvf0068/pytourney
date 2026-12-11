@@ -42,29 +42,41 @@ protocols, and working directories. The JSON format is intentionally simple
 so it can later be generated from an Org-mode engine catalogue.
 
 ```bash
-# Create the database and schedule.
-pytourney --database engines.sqlite3 create examples/round-robin.json
+# Create a database and schedule. A bare name gets the .sqlite3 extension.
+pytourney engines create examples/round-robin.json
 
 # Inspect all games before starting.
-pytourney --database engines.sqlite3 pairings sample-rr
+pytourney engines pairings
 
 # Run sequentially; every game opens in XBoard.
-pytourney --database engines.sqlite3 run sample-rr
+pytourney engines run
 
 # Inspect standings/crosstable from another terminal, even while games run.
-pytourney --database engines.sqlite3 crosstable sample-rr
-pytourney --database engines.sqlite3 status sample-rr
+pytourney engines crosstable
+pytourney engines status
 
 # After investigating a failed game and correcting its cause:
-pytourney --database engines.sqlite3 retry-failed sample-rr
-pytourney --database engines.sqlite3 run sample-rr
+pytourney engines retry-failed
+pytourney engines run
+
+# The tournament ID can be supplied when a database contains several tournaments.
+pytourney engines crosstable sample-rr
 ```
 
 The tournament configuration is stored in SQLite, so the original JSON file is
-not needed to resume. The default number of games per pairing is two (one game
+not needed to resume. A database can contain multiple independent tournaments,
+including tournaments with different engine sets and configurations. When it
+contains exactly one tournament, its ID may be omitted from commands; when it
+contains more than one, specify the ID. The older `--database DATABASE` syntax
+is still accepted. The default number of games per pairing is two (one game
 with each engine as White); set `games_per_pairing` to `1` for a single game
 per pairing. The sample uses two games and is only a configuration example;
 replace the placeholder engine with an installed engine before running it.
+
+Pairings are numbered consecutively as `Game 1`, `Game 2`, and so on. The
+crosstable is ordered by points and then Sonneborn-Berger score. If players
+remain tied on both criteria, they share a rank; initial seed is used only to
+make their display order deterministic.
 
 ## Interruption and recovery
 

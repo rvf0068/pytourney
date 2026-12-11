@@ -134,3 +134,79 @@ def test_retry_failed_rejects_unknown_tournament(tmp_path, capsys):
 
     assert main(["--database", str(database), "retry-failed", "missing"]) == 2
     assert "unknown tournament" in capsys.readouterr().err
+
+
+
+def test_positional_database_name_infers_sqlite_extension_and_single_tournament(tmp_path, capsys):
+    config = tmp_path / "positional.json"
+    database_name = tmp_path / "club-cup"
+    _config(config, tournament_id="club-cup")
+
+    assert main([str(database_name), "create", str(config)]) == 0
+    database = tmp_path / "club-cup.sqlite3"
+    assert database.exists()
+    assert main([str(database_name), "status"]) == 0
+    assert "Tiny test [club-cup]" in capsys.readouterr().out
+    assert main([str(database), "pairings"]) == 0
+    pairings = capsys.readouterr().out
+    assert "Game 1: Alpha - Beta" in pairings
+    assert "R 1" not in pairings
+    assert "(White)" not in pairings
+    assert "(Black)" not in pairings
+
+
+def test_database_with_multiple_tournaments_requires_an_id(tmp_path, capsys):
+    config_one = tmp_path / "one.json"
+    config_two = tmp_path / "two.json"
+    database_name = tmp_path / "multiple"
+    _config(config_one, tournament_id="one")
+    _config(config_two, tournament_id="two")
+
+    assert main([str(database_name), "create", str(config_one)]) == 0
+    assert main([str(database_name), "create", str(config_two)]) == 0
+    assert main([str(database_name), "status"]) == 2
+    error = capsys.readouterr().err
+    assert "multiple tournaments" in error
+    assert "one" in error and "two" in error
+    assert main([str(database_name), "status", "two"]) == 0
+
+
+def test_legacy_database_option_without_extension_is_supported(tmp_path, capsys):
+    config = tmp_path / "legacy.json"
+    _config(config, tournament_id="legacy")
+    database_name = tmp_path / "legacy-db"
+    assert main(["--database", str(database_name), "create", str(config)]) == 0
+    assert (tmp_path / "legacy-db.sqlite3").exists()
+    assert main(["--database", str(database_name), "status"]) == 0
+    assert "Tiny test [legacy]" in capsys.readouterr().out
+
+
+def test_crosstable_matrix_uses_standings_order_and_shows_sb_for_ties(tmp_path):
+    from pytourney.reports import format_crosstable
+
+    database = tmp_path / "ordered.sqlite3"
+    with TournamentStore(database) as store:
+        store.initialize()
+        store.create_tournament(
+            "t1", "Ordered", TournamentFormat.ROUND_ROBIN,
+            [Player("a", "Alpha"), Player("b", "Beta"),
+             Player("c", "Gamma"), Player("d", "Delta")],
+        )
+        results = [
+            ("a", "b", "1-0"), ("a", "b", "1-0"),
+            ("b", "c", "1-0"), ("b", "c", "1-0"),
+            ("c", "d", "1-0"), ("c", "d", "1-0"),
+            ("a", "d", "1-0"), ("a", "d", "1-0"),
+        ]
+        for round_no, (white, black, result) in enumerate(results, start=1):
+            game_id = store.add_game("t1", round_no, 1, white, black)
+            store.mark_game_running(
+                game_id, pgn_path="game.pgn", stdout_path="game.log", stderr_path="game.log"
+            )
+            store.complete_game(game_id, GameResult(white, black, result))
+
+        report = format_crosstable(store, "t1")
+        rows = [line for line in report.splitlines() if line.startswith(("  1  ", "  2  ", "  3  ", "  4  "))]
+        assert [line.split()[1] for line in rows] == ["Alpha", "Beta", "Gamma", "Delta"]
+        assert "SB" in report.splitlines()[0]
+        assert report.index("Beta") < report.index("Gamma")

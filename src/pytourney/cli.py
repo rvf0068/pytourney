@@ -16,15 +16,52 @@ from .runner import run_xboard_game
 from .storage import TournamentStore
 
 
+_COMMANDS = {"init", "create", "status", "pairings", "crosstable", "retry-failed", "run"}
+_DEFAULT_DATABASE = Path("tournament.sqlite3")
+
+
+def _database_path(value: str | Path) -> Path:
+    """Treat a bare database name as NAME.sqlite3; preserve explicit suffixes."""
+    path = Path(value).expanduser()
+    if not path.suffix:
+        path = path.with_name(path.name + ".sqlite3")
+    return path
+
+
+def _normalize_argv(argv: list[str] | None) -> list[str]:
+    """Accept DATABASE COMMAND before argparse's legacy --database option."""
+    values = list(sys.argv[1:] if argv is None else argv)
+    if (
+        len(values) >= 2
+        and not values[0].startswith("-")
+        and values[1] in _COMMANDS
+    ):
+        return ["--database", str(_database_path(values[0])), *values[1:]]
+    return values
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="pytourney", description="Chess-engine tournament manager")
-    parser.add_argument("--database", type=Path, default=Path("tournament.sqlite3"),
-                        help="SQLite database (default: tournament.sqlite3)")
+    parser = argparse.ArgumentParser(
+        prog="pytourney",
+        description="Chess-engine tournament manager",
+        epilog=(
+            "Preferred syntax: pytourney DATABASE COMMAND [TOURNAMENT_ID]. "
+            "A database name without a suffix gets .sqlite3 appended. "
+            "The older --database DATABASE syntax remains supported."
+        ),
+    )
+    parser.add_argument(
+        "--database", type=Path, default=None,
+        help="SQLite database (default: tournament.sqlite3; legacy option)",
+    )
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("init", help="initialize the database")
     create = sub.add_parser("create", help="create a round-robin tournament from JSON")
     create.add_argument("config", type=Path)
-    create.add_argument("--replace", action="store_true", help="replace an existing tournament with the same ID")
+    create.add_argument(
+        "--replace", action="store_true",
+        help="replace an existing tournament with the same ID",
+    )
     for name, help_text in [
         ("status", "show tournament status"),
         ("pairings", "show scheduled games"),
@@ -33,11 +70,34 @@ def build_parser() -> argparse.ArgumentParser:
         ("run", "play remaining games using XBoard"),
     ]:
         command = sub.add_parser(name, help=help_text)
-        command.add_argument("tournament_id")
+        command.add_argument(
+            "tournament_id", nargs="?",
+            help="tournament ID (omitted when the database contains exactly one)",
+        )
         if name == "run":
-            command.add_argument("--max-games", type=int, default=None,
-                                 help="stop after this many games (useful for testing)")
+            command.add_argument(
+                "--max-games", type=int, default=None,
+                help="stop after this many games (useful for testing)",
+            )
     return parser
+
+
+def _resolve_tournament_id(store: TournamentStore, requested: str | None) -> str:
+    if requested is not None:
+        store.tournament(requested)
+        return requested
+    tournaments = store.tournaments()
+    if len(tournaments) == 1:
+        return str(tournaments[0]["id"])
+    if not tournaments:
+        raise ValueError("database contains no tournaments; create one first")
+    available = ", ".join(
+        f"{row['id']} ({row['name']})" for row in tournaments
+    )
+    raise ValueError(
+        "database contains multiple tournaments; specify a tournament ID: "
+        + available
+    )
 
 
 def _create_from_config(store: TournamentStore, path: Path, replace: bool) -> None:
@@ -64,8 +124,10 @@ def _create_from_config(store: TournamentStore, path: Path, replace: bool) -> No
         schedule=schedule,
         replace_existing=replace,
     )
-    print(f"Created {config.name!r}: {len(config.engines)} engines, "
-          f"{len({g.round_no for g in schedule})} rounds, {len(schedule)} games.")
+    print(
+        f"Created {config.name!r}: {len(config.engines)} engines, "
+        f"{len({g.round_no for g in schedule})} rounds, {len(schedule)} games."
+    )
 
 
 def _load_saved_config(store: TournamentStore, tournament_id: str) -> TournamentConfig:
@@ -98,7 +160,8 @@ def _run_tournament(store: TournamentStore, tournament_id: str, max_games: int |
     if recovered:
         print(f"Recovered {recovered} unfinished game(s); they will be replayed.")
 
-    failed_games = [game for game in store.games(tournament_id) if game["status"] == "failed"]
+    all_games = store.games(tournament_id)
+    failed_games = [game for game in all_games if game["status"] == "failed"]
     if failed_games:
         store.set_tournament_status(tournament_id, TournamentStatus.PAUSED)
         raise RuntimeError(
@@ -106,6 +169,7 @@ def _run_tournament(store: TournamentStore, tournament_id: str, max_games: int |
             "inspect their logs and use 'retry-failed' before running again"
         )
 
+    game_numbers = {game["id"]: number for number, game in enumerate(all_games, start=1)}
     completed_this_run = 0
     store.set_tournament_status(tournament_id, TournamentStatus.RUNNING)
     try:
@@ -122,20 +186,24 @@ def _run_tournament(store: TournamentStore, tournament_id: str, max_games: int |
                 game["id"], pgn_path=str(pgn_path),
                 stdout_path=str(log_path), stderr_path=str(log_path),
             )
-            print(f"Round {game['round_no']} board {game['board_no']}: "
-                  f"{white.name} - {black.name}", flush=True)
+            print(
+                f"Game {game_numbers[game['id']]}: {white.name} - {black.name}",
+                flush=True,
+            )
             try:
                 return_code, result = run_xboard_game(config, white, black, pgn_path, log_path)
             except KeyboardInterrupt:
                 store.mark_game_interrupted(game["id"], "stopped by user (Ctrl-C)")
-                print("\nStopped. The interrupted game will be replayed on the next run.")
+                print("\\nStopped. The interrupted game will be replayed on the next run.")
                 store.set_tournament_status(tournament_id, TournamentStatus.PAUSED)
                 return 130
             if return_code == 0 and result in {"1-0", "0-1", "1/2-1/2"}:
                 store.complete_game(
                     game["id"],
-                    GameResult(game["white_id"], game["black_id"], result,
-                               termination=f"xboard exit {return_code}", pgn_path=str(pgn_path)),
+                    GameResult(
+                        game["white_id"], game["black_id"], result,
+                        termination=f"xboard exit {return_code}", pgn_path=str(pgn_path),
+                    ),
                 )
                 completed_this_run += 1
                 print(f"  Result: {result}")
@@ -144,23 +212,31 @@ def _run_tournament(store: TournamentStore, tournament_id: str, max_games: int |
                     game["id"],
                     f"XBoard exit={return_code}; no decisive/drawn Result tag in {pgn_path}",
                 )
-                print(f"  Failed: XBoard exit={return_code}; inspect {log_path}", file=sys.stderr)
+                print(
+                    f"  Failed: XBoard exit={return_code}; inspect {log_path}",
+                    file=sys.stderr,
+                )
                 # A failed XBoard/engine invocation needs diagnosis before proceeding.
                 break
     except Exception:
         store.set_tournament_status(tournament_id, TournamentStatus.PAUSED)
         raise
 
-    pending = sum(g["status"] in {"scheduled", "interrupted", "running"} for g in store.games(tournament_id))
-    failed = sum(g["status"] == "failed" for g in store.games(tournament_id))
+    pending = sum(
+        game["status"] in {"scheduled", "interrupted", "running"}
+        for game in store.games(tournament_id)
+    )
+    failed = sum(game["status"] == "failed" for game in store.games(tournament_id))
     if pending == 0 and failed == 0:
         store.set_tournament_status(tournament_id, TournamentStatus.FINISHED)
         print("Tournament finished.")
     else:
         store.set_tournament_status(tournament_id, TournamentStatus.PAUSED)
         if failed:
-            print(f"Tournament paused: {failed} failed game(s) need diagnosis. "
-                  "Use 'retry-failed' after correcting the problem.")
+            print(
+                f"Tournament paused: {failed} failed game(s) need diagnosis. "
+                "Use 'retry-failed' after correcting the problem."
+            )
         else:
             print(f"Stopped after {completed_this_run} game(s); {pending} game(s) remain.")
     return 0
@@ -168,32 +244,38 @@ def _run_tournament(store: TournamentStore, tournament_id: str, max_games: int |
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(_normalize_argv(argv))
+    database = _database_path(args.database) if args.database is not None else _DEFAULT_DATABASE
     try:
-        with TournamentStore(args.database) as store:
+        with TournamentStore(database) as store:
             if args.command == "init":
                 store.initialize()
-                print(f"Initialized database {args.database}")
+                print(f"Initialized database {database}")
                 return 0
             store.initialize()
             if args.command == "create":
                 _create_from_config(store, args.config, args.replace)
-            elif args.command == "status":
-                tournament = store.tournament(args.tournament_id)
+                return 0
+
+            tournament_id = _resolve_tournament_id(store, args.tournament_id)
+            if args.command == "status":
+                tournament = store.tournament(tournament_id)
                 counts = {}
-                for game in store.games(args.tournament_id):
+                for game in store.games(tournament_id):
                     counts[game["status"]] = counts.get(game["status"], 0) + 1
                 print(f"{tournament['name']} [{tournament['id']}]: {tournament['status']}")
-                print("Games: " + ", ".join(f"{key}={value}" for key, value in sorted(counts.items())))
+                print(
+                    "Games: "
+                    + ", ".join(f"{key}={value}" for key, value in sorted(counts.items()))
+                )
             elif args.command == "pairings":
-                print(format_pairings(store, args.tournament_id))
+                print(format_pairings(store, tournament_id))
             elif args.command == "crosstable":
-                print(format_crosstable(store, args.tournament_id))
+                print(format_crosstable(store, tournament_id))
             elif args.command == "retry-failed":
-                store.tournament(args.tournament_id)
-                count = store.requeue_failed_games(args.tournament_id)
+                count = store.requeue_failed_games(tournament_id)
                 if count:
-                    store.set_tournament_status(args.tournament_id, TournamentStatus.PAUSED)
+                    store.set_tournament_status(tournament_id, TournamentStatus.PAUSED)
                 print(f"Requeued {count} failed game(s).")
             elif args.command == "run":
                 lock_path = Path(f"{store.path}.run-lock")
@@ -202,8 +284,10 @@ def main(argv: list[str] | None = None) -> int:
                     try:
                         fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     except BlockingIOError as exc:
-                        raise RuntimeError("another pytourney runner is already active for this database") from exc
-                    return _run_tournament(store, args.tournament_id, args.max_games)
+                        raise RuntimeError(
+                            "another pytourney runner is already active for this database"
+                        ) from exc
+                    return _run_tournament(store, tournament_id, args.max_games)
         return 0
     except (ValueError, KeyError, RuntimeError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
