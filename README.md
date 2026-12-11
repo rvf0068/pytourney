@@ -19,13 +19,15 @@ XBoard.
   run again. Games left scheduled are continued in order.
 - Per-game XBoard command and output logs, plus PGN files.
 
-Swiss pairings are **not yet implemented**.
+Swiss tournament creation, round persistence, and execution are not yet implemented. A Dutch pairing adapter is available in `pytourney.swiss`: it reconstructs the state required by `caissify-pairings` and returns validated PyTourney pairing records. The adapter is a foundation for the subsequent Swiss tournament lifecycle work; it is not yet exposed by the CLI.
 
 ## Requirements
 
 - Python 3.11 or later.
 - XBoard installed (for playing games; not needed to create or inspect a
   tournament).
+- The Dutch Swiss pairing engine `caissify-pairings==0.8.0` (installed as a
+  separate runtime dependency).
 
 ## Install
 
@@ -77,6 +79,25 @@ Pairings are numbered consecutively as `Game 1`, `Game 2`, and so on. The
 crosstable is ordered by points and then Sonneborn-Berger score. If players
 remain tied on both criteria, they share a rank; initial seed is used only to
 make their display order deterministic.
+
+## Swiss pairing adapter
+
+The first Swiss integration milestone uses the Dutch System engine supplied by
+[`caissify-pairings`](https://github.com/lexisvar/caissify_pairings). PyTourney
+does not copy or vendor that implementation; it declares the package as a
+separate, pinned runtime dependency.
+
+`build_dutch_pairing_state()` reconstructs cumulative scores, colours,
+float-history entries, bye eligibility, and previous opponents from player,
+completed-game, and bye records. `generate_swiss_pairings()` invokes the
+external Dutch engine and maps its integer pairing numbers back to PyTourney's
+string player IDs. It validates that every player appears exactly once and
+preserves bye, float, and absolute-criteria violation metadata.
+
+The adapter is deliberately separate from SQLite and XBoard. Dynamic round
+creation, bye persistence, and the Swiss runner will be implemented in a
+subsequent milestone. The Dutch engine requires complete float history from
+round 2 onward; this adapter derives it from each game's pre-round scores.
 
 ## Interruption and recovery
 
