@@ -145,4 +145,6 @@ def test_storage_rejects_malformed_initial_knockout_bracket_atomically(tmp_path)
         assert store.tournaments() == []
         assert store.players("bad") == []
         assert store.games("bad") == []
-        assert store.knockout_matches("bad") == []
+        assert store.db.execute(
+            "SELECT COUNT(*) FROM knockout_matches WHERE tournament_id='bad'"
+        ).fetchone()[0] == 0
