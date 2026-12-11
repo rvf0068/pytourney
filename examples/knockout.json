@@ -1,0 +1,31 @@
+{
+  "id": "sample-knockout",
+  "name": "Sample knockout",
+  "format": "knockout",
+  "games_per_pairing": 2,
+  "xboard": "/usr/games/xboard",
+  "xboard_args": [],
+  "time_control": {
+    "minutes": 5,
+    "increment_seconds": 0,
+    "moves_per_session": 0
+  },
+  "engines": [
+    {
+      "id": "engine-1",
+      "name": "Engine 1",
+      "executable": "/path/to/engine-1",
+      "args": [],
+      "working_directory": "/path/to",
+      "protocol": "uci"
+    },
+    {
+      "id": "engine-2",
+      "name": "Engine 2",
+      "executable": "/path/to/engine-2",
+      "args": [],
+      "working_directory": "/path/to",
+      "protocol": "uci"
+    }
+  ]
+}

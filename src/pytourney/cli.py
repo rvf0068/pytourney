@@ -15,6 +15,7 @@ from .round_robin import generate_round_robin
 from .runner import run_xboard_game
 from .storage import TournamentStore
 from .swiss import generate_swiss_pairings
+from .knockout import generate_knockout_pairings, match_winner
 
 
 _COMMANDS = {"init", "create", "status", "pairings", "crosstable", "retry-failed", "run"}
@@ -114,7 +115,11 @@ def _create_from_config(store: TournamentStore, path: Path, replace: bool) -> No
             engine_item["working_directory"] = str(directory.resolve())
     players = [Player(engine.id, engine.name) for engine in config.engines]
     initial_swiss_pairings = None
-    if config.format == "swiss":
+    initial_knockout_pairings = None
+    if config.format == "knockout":
+        initial_knockout_pairings = generate_knockout_pairings([p.id for p in players])
+        schedule = []
+    elif config.format == "swiss":
         # Run the pairing engine before writing any tournament rows. The store
         # then inserts the tournament, players, games, and byes atomically.
         initial_swiss_pairings = generate_swiss_pairings(
@@ -139,16 +144,21 @@ def _create_from_config(store: TournamentStore, path: Path, replace: bool) -> No
         config.name,
         TournamentFormat(config.format),
         players,
-        rounds=config.rounds,
+        rounds=(len(players).bit_length() - 1 if config.format == "knockout" else config.rounds),
         config=raw,
         schedule=schedule,
         replace_existing=replace,
         initial_swiss_pairings=initial_swiss_pairings,
         bye_value=config.bye_value,
+        initial_knockout_pairings=initial_knockout_pairings,
+        games_per_match=config.games_per_pairing,
     )
     if config.format == "swiss":
         games_count = len(store.games(config.id))
         round_count = config.rounds
+    elif config.format == "knockout":
+        games_count = len(store.games(config.id))
+        round_count = len(players).bit_length() - 1
     else:
         games_count = len(schedule)
         round_count = len({game.round_no for game in schedule})
@@ -213,6 +223,38 @@ def _generate_next_swiss_round(
     return True
 
 
+def _advance_knockout(
+    store: TournamentStore, tournament_id: str, config: TournamentConfig,
+    game: dict,
+) -> None:
+    round_no, match_no = game["round_no"], game["match_no"]
+    match = next(m for m in store.knockout_matches(tournament_id, round_no)
+                 if m["match_no"] == match_no)
+    games = store.knockout_match_games(tournament_id, round_no, match_no)
+    completed = [g for g in games if g["status"] == "completed"]
+    if len(completed) < int(match["base_games"]):
+        return
+    winner = match_winner(games, match["player1_id"], match["player2_id"])
+    if winner is None:
+        store.add_knockout_game(tournament_id, round_no, match_no)
+        print(f"  Match {match_no} tied; scheduled sudden-death game {len(games) + 1}.")
+        return
+    store.set_knockout_match_winner(tournament_id, round_no, match_no, winner)
+    winner_name = next(p["name"] for p in store.players(tournament_id)
+                       if p["player_id"] == winner)
+    print(f"  Match {match_no} won by {winner_name}.")
+    if not store.knockout_round_complete(tournament_id, round_no):
+        return
+    matches = store.knockout_matches(tournament_id, round_no)
+    if len(matches) == 1:
+        print(f"Knockout champion: {winner_name}.")
+        return
+    winners = [m["winner_id"] for m in matches]
+    store.add_knockout_round(tournament_id, round_no + 1, winners,
+                             config.games_per_pairing)
+    print(f"Generated knockout round {round_no + 1}: {len(winners) // 2} match(es).")
+
+
 def _next_game_to_play(
     store: TournamentStore, tournament_id: str, tournament_format: str,
 ) -> dict | None:
@@ -263,7 +305,11 @@ def _run_tournament(store: TournamentStore, tournament_id: str, max_games: int |
                 break
             white = engine_map[game["white_id"]]
             black = engine_map[game["black_id"]]
-            stem = f"round-{game['round_no']:03d}-board-{game['board_no']:03d}"
+            if tournament["format"] == TournamentFormat.KNOCKOUT.value:
+                stem = (f"round-{game['round_no']:03d}-match-{game['match_no']:03d}"
+                        f"-game-{game['game_no']:03d}")
+            else:
+                stem = f"round-{game['round_no']:03d}-board-{game['board_no']:03d}"
             pgn_path = root / f"{stem}.pgn"
             log_path = root / f"{stem}.log"
             store.mark_game_running(
@@ -272,6 +318,9 @@ def _run_tournament(store: TournamentStore, tournament_id: str, max_games: int |
             )
             if tournament["format"] == TournamentFormat.SWISS.value:
                 game_label = f"Round {game['round_no']}, board {game['board_no']}"
+            elif tournament["format"] == TournamentFormat.KNOCKOUT.value:
+                game_label = (f"Round {game['round_no']}, match {game['match_no']}, "
+                              f"game {game['game_no']}")
             else:
                 game_label = f"Game {game_numbers[game['id']]}"
             print(f"{game_label}: {white.name} - {black.name}", flush=True)
@@ -294,6 +343,8 @@ def _run_tournament(store: TournamentStore, tournament_id: str, max_games: int |
                 print(f"  Result: {result}")
                 if tournament["format"] == TournamentFormat.SWISS.value:
                     _generate_next_swiss_round(store, tournament_id, config)
+                elif tournament["format"] == TournamentFormat.KNOCKOUT.value:
+                    _advance_knockout(store, tournament_id, config, game)
             else:
                 store.mark_game_failed(
                     game["id"],
@@ -314,10 +365,15 @@ def _run_tournament(store: TournamentStore, tournament_id: str, max_games: int |
         for game in store.games(tournament_id)
     )
     failed = sum(game["status"] == "failed" for game in store.games(tournament_id))
-    all_rounds_generated = (
-        tournament["format"] != TournamentFormat.SWISS.value
-        or store.latest_swiss_round(tournament_id) >= int(tournament["rounds"])
-    )
+    if tournament["format"] == TournamentFormat.SWISS.value:
+        all_rounds_generated = store.latest_swiss_round(tournament_id) >= int(tournament["rounds"])
+    elif tournament["format"] == TournamentFormat.KNOCKOUT.value:
+        matches = store.knockout_matches(tournament_id)
+        final_round = max((m["round_no"] for m in matches), default=0)
+        final_matches = store.knockout_matches(tournament_id, final_round)
+        all_rounds_generated = len(final_matches) == 1 and final_matches[0]["status"] == "completed"
+    else:
+        all_rounds_generated = True
     if pending == 0 and failed == 0 and all_rounds_generated:
         store.set_tournament_status(tournament_id, TournamentStatus.FINISHED)
         print("Tournament finished.")
@@ -362,6 +418,13 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 if tournament["format"] == "swiss":
                     print(f"Rounds: {store.latest_swiss_round(tournament_id)}/{tournament['rounds']}; byes={bye_count}")
+                elif tournament["format"] == "knockout":
+                    matches = store.knockout_matches(tournament_id)
+                    current_round = max((m["round_no"] for m in matches), default=0)
+                    print(
+                        f"Rounds: {current_round}/{tournament['rounds']}; "
+                        f"matches decided={sum(m['status'] == 'completed' for m in matches)}/{len(matches)}"
+                    )
             elif args.command == "pairings":
                 print(format_pairings(store, tournament_id))
             elif args.command == "crosstable":
