@@ -100,6 +100,9 @@ def test_round_one_matches_the_dutch_six_player_half_split_fixture():
         frozenset(("p2", "p5")),
         frozenset(("p3", "p6")),
     }
+    # The Dutch engine's internal rows start with table=0, but its final
+    # output pass assigns sequential, positive table numbers.
+    assert [pairing.board_no for pairing in pairings] == [1, 2, 3]
 
 
 def test_odd_field_receives_one_pairing_allocated_bye():
