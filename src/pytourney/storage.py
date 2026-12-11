@@ -7,7 +7,10 @@ import sqlite3
 from pathlib import Path
 from typing import Iterable
 
-from .models import GameResult, Player, TournamentFormat, TournamentStatus, validate_result
+from .models import (
+    GameResult, Player, TournamentFormat, TournamentStatus,
+    validate_bye_value, validate_result,
+)
 from .round_robin import ScheduledGame
 
 SCHEMA_VERSION = 3
@@ -156,6 +159,8 @@ class TournamentStore:
         config: dict | None = None,
         schedule: Iterable[ScheduledGame] | None = None,
         replace_existing: bool = False,
+        initial_swiss_pairings: Iterable[object] | None = None,
+        bye_value: float = 1.0,
     ) -> None:
         player_list = list(players)
         if len(player_list) < 2:
@@ -174,8 +179,71 @@ class TournamentStore:
             if game.white_id == game.black_id:
                 raise ValueError("a player cannot play against itself")
 
+        initial_game_rows = []
+        initial_bye_rows = []
+        if initial_swiss_pairings is not None:
+            if tournament_format is not TournamentFormat.SWISS:
+                raise ValueError("initial Swiss pairings require a Swiss tournament")
+            if game_list:
+                raise ValueError("supply either a schedule or initial Swiss pairings, not both")
+            initial_bye_value = validate_bye_value(bye_value)
+            seen: set[str] = set()
+            board_numbers: set[int] = set()
+            bye_points = {
+                "U": initial_bye_value, "F": 1.0, "H": 0.5, "Z": 0.0
+            }
+            for pairing in initial_swiss_pairings:
+                board_no = getattr(pairing, "board_no", None)
+                white_id = getattr(pairing, "white_id", None)
+                black_id = getattr(pairing, "black_id", None)
+                float_type = getattr(pairing, "float_type", None)
+                violations = getattr(pairing, "violations", ())
+                if isinstance(board_no, bool) or not isinstance(board_no, int) or board_no < 1:
+                    raise ValueError("Swiss pairing board numbers must be positive integers")
+                if board_no in board_numbers:
+                    raise ValueError(f"duplicate Swiss board number: {board_no}")
+                board_numbers.add(board_no)
+                if not isinstance(white_id, str) or white_id not in player_ids:
+                    raise ValueError(f"Swiss pairing has an unknown player: {white_id!r}")
+                participants = [white_id]
+                if black_id is not None:
+                    if not isinstance(black_id, str) or black_id not in player_ids:
+                        raise ValueError(f"Swiss pairing has an unknown player: {black_id!r}")
+                    if black_id == white_id:
+                        raise ValueError("a player cannot play against itself")
+                    participants.append(black_id)
+                if any(player_id in seen for player_id in participants):
+                    raise ValueError("a player appears more than once in the Swiss round")
+                seen.update(participants)
+                if float_type is not None and float_type not in {"up", "down", "none"}:
+                    raise ValueError(f"invalid float type: {float_type!r}")
+                if not isinstance(violations, (list, tuple)) or not all(
+                    isinstance(value, str) for value in violations
+                ):
+                    raise ValueError("pairing violations must be strings")
+                violations_json = json.dumps(list(violations), ensure_ascii=False)
+                if black_id is None:
+                    bye_type = getattr(pairing, "bye_type", None)
+                    if bye_type not in bye_points:
+                        raise ValueError(f"invalid Swiss bye type: {bye_type!r}")
+                    initial_bye_rows.append((
+                        tournament_id, 1, board_no, white_id, bye_type,
+                        bye_points[bye_type], float_type, violations_json,
+                    ))
+                else:
+                    initial_game_rows.append((
+                        tournament_id, 1, board_no, white_id, black_id,
+                        "scheduled", float_type, violations_json,
+                    ))
+            if seen != player_ids:
+                raise ValueError(
+                    "initial Swiss round must pair every registered player exactly once; "
+                    f"missing={sorted(player_ids - seen)}"
+                )
+
         config_json = json.dumps(config or {}, ensure_ascii=False)
-        # Replacement and full schedule insertion must succeed or roll back together.
+        # Tournament rows, players, and the initial schedule/bye rows commit
+        # together so a failed initial round cannot leave a partial tournament.
         with self.db:
             existing = self.db.execute(
                 "SELECT 1 FROM tournaments WHERE id=?", (tournament_id,)
@@ -198,12 +266,28 @@ class TournamentStore:
                 [(tournament_id, player.id, player.name, seed)
                  for seed, player in enumerate(player_list, start=1)],
             )
-            self.db.executemany(
-                """INSERT INTO games(tournament_id, round_no, board_no, white_id, black_id, status)
-                   VALUES (?, ?, ?, ?, ?, 'scheduled')""",
-                [(tournament_id, game.round_no, game.board_no, game.white_id, game.black_id)
-                 for game in game_list],
-            )
+            if initial_swiss_pairings is None:
+                self.db.executemany(
+                    """INSERT INTO games(tournament_id, round_no, board_no, white_id, black_id, status)
+                       VALUES (?, ?, ?, ?, ?, 'scheduled')""",
+                    [(tournament_id, game.round_no, game.board_no, game.white_id, game.black_id)
+                     for game in game_list],
+                )
+            else:
+                self.db.executemany(
+                    """INSERT INTO games(
+                           tournament_id, round_no, board_no, white_id, black_id,
+                           status, float_type, violations_json
+                       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                    initial_game_rows,
+                )
+                self.db.executemany(
+                    """INSERT INTO byes(
+                           tournament_id, round_no, board_no, player_id, bye_type,
+                           points, float_type, violations_json
+                       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                    initial_bye_rows,
+                )
 
     def add_schedule(self, tournament_id: str, games: Iterable[ScheduledGame]) -> None:
         game_list = list(games)
@@ -269,12 +353,7 @@ class TournamentStore:
             raise ValueError("round_no must be a positive integer")
         if round_no > int(tournament["rounds"]):
             raise ValueError("round_no exceeds the tournament's configured rounds")
-        if (
-            isinstance(bye_value, bool)
-            or not isinstance(bye_value, (int, float))
-            or bye_value < 0
-        ):
-            raise ValueError("bye_value must be a nonnegative number")
+        bye_value = validate_bye_value(bye_value)
 
         rows = list(pairings)
         if not rows:
