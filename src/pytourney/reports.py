@@ -97,10 +97,35 @@ def _format_swiss_crosstable(store: TournamentStore, tournament_id: str) -> str:
     return "\n".join(lines)
 
 
+def _format_knockout_crosstable(store: TournamentStore, tournament_id: str) -> str:
+    players = {p["player_id"]: p["name"] for p in store.players(tournament_id)}
+    lines = ["Round  Match  Player 1                         Player 2                         Score  Winner",
+             "-" * 100]
+    for match in store.knockout_matches(tournament_id):
+        games = store.knockout_match_games(tournament_id, match["round_no"], match["match_no"])
+        score = {match["player1_id"]: 0, match["player2_id"]: 0}
+        for game in games:
+            if game["status"] != "completed":
+                continue
+            if game["result"] == "1-0":
+                score[game["white_id"]] += 1
+            elif game["result"] == "0-1":
+                score[game["black_id"]] += 1
+        winner = players.get(match["winner_id"], "—")
+        lines.append(
+            f"{match['round_no']:>5}  {match['match_no']:>5}  "
+            f"{players[match['player1_id']]:<32} {players[match['player2_id']]:<32} "
+            f"{score[match['player1_id']]}–{score[match['player2_id']]}  {winner}"
+        )
+    return "\n".join(lines)
+
+
 def format_crosstable(store: TournamentStore, tournament_id: str) -> str:
     tournament = store.tournament(tournament_id)
     if tournament["format"] == "swiss":
         return _format_swiss_crosstable(store, tournament_id)
+    if tournament["format"] == "knockout":
+        return _format_knockout_crosstable(store, tournament_id)
 
     standings = store.standings(tournament_id)
     players_by_id = {
@@ -180,7 +205,20 @@ def format_pairings(store: TournamentStore, tournament_id: str) -> str:
     players = {row["player_id"]: row["name"] for row in store.players(tournament_id)}
     lines = []
     games = store.games(tournament_id)
-    if tournament["format"] == "swiss":
+    if tournament["format"] == "knockout":
+        for match in store.knockout_matches(tournament_id):
+            lines.append(
+                f"Round {match['round_no']}, match {match['match_no']}: "
+                f"{players[match['player1_id']]} vs {players[match['player2_id']]} "
+                f"[{match['status']}]"
+            )
+            for game in store.knockout_match_games(tournament_id, match["round_no"], match["match_no"]):
+                result = f", {game['result']}" if game["result"] else ""
+                lines.append(
+                    f"  Game {game['game_no']}: {players[game['white_id']]} - "
+                    f"{players[game['black_id']]} [{game['status']}{result}]"
+                )
+    elif tournament["format"] == "swiss":
         byes = store.byes(tournament_id)
         entries = [(g["round_no"], g["board_no"], "game", g) for g in games]
         entries.extend((b["round_no"], b["board_no"], "bye", b) for b in byes)

@@ -55,8 +55,8 @@ class TournamentConfig:
         if not isinstance(raw, dict):
             raise ValueError("configuration root must be a JSON object")
         tournament_format = raw.get("format", "round_robin")
-        if not isinstance(tournament_format, str) or tournament_format not in {"round_robin", "swiss"}:
-            raise ValueError("format must be 'round_robin' or 'swiss'")
+        if not isinstance(tournament_format, str) or tournament_format not in {"round_robin", "swiss", "knockout"}:
+            raise ValueError("format must be 'round_robin', 'swiss', or 'knockout'")
 
         tournament_id = _required_string(raw, "id")
         if not re.fullmatch(r"[A-Za-z0-9_.-]+", tournament_id):
@@ -117,6 +117,10 @@ class TournamentConfig:
             if tournament_format == "swiss" else None
         )
         bye_value = validate_bye_value(raw.get("bye_value", 1.0))
+        if tournament_format == "knockout":
+            count = len(engines)
+            if count < 2 or count & (count - 1):
+                raise ValueError("a knockout tournament requires a power-of-two number of engines (at least 2)")
         xboard = raw.get("xboard", "xboard")
         if not isinstance(xboard, str) or not xboard:
             raise ValueError("xboard must be a nonempty executable path")

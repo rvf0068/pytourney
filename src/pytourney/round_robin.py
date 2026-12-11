@@ -12,6 +12,8 @@ class ScheduledGame:
     board_no: int
     white_id: str
     black_id: str
+    match_no: int | None = None
+    game_no: int | None = None
 
 
 def generate_round_robin(

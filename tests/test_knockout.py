@@ -1,0 +1,109 @@
+import json
+import pytest
+
+from pytourney.cli import main
+from pytourney.config import TournamentConfig
+from pytourney.knockout import generate_knockout_pairings, match_winner
+from pytourney.models import GameResult, Player, TournamentFormat
+from pytourney.storage import TournamentStore
+
+
+def test_seeded_bracket_and_power_of_two_validation(tmp_path):
+    pairings = generate_knockout_pairings(["a", "b", "c", "d", "e", "f", "g", "h"])
+    assert [(p.player1_id, p.player2_id) for p in pairings] == [
+        ("a", "h"), ("d", "e"), ("b", "g"), ("c", "f")
+    ]
+    path = tmp_path / "bad.json"
+    path.write_text(json.dumps({
+        "id": "bad", "name": "Bad", "format": "knockout",
+        "engines": [{"id": str(i), "name": str(i), "executable": "/bin/true"}
+                    for i in range(3)]
+    }))
+    with pytest.raises(ValueError, match="power-of-two"):
+        TournamentConfig.from_file(path)
+
+
+def test_match_winner_ignores_draws_and_counts_wins():
+    games = [
+        {"status": "completed", "result": "1/2-1/2", "white_id": "a", "black_id": "b"},
+        {"status": "completed", "result": "1-0", "white_id": "a", "black_id": "b"},
+        {"status": "completed", "result": "0-1", "white_id": "b", "black_id": "a"},
+    ]
+    assert match_winner(games, "a", "b") == "a"
+
+
+def test_knockout_auto_advances_and_plays_sudden_death(tmp_path, monkeypatch, capsys):
+    config = tmp_path / "knockout.json"
+    database = tmp_path / "knockout.sqlite3"
+    data = {
+        "id": "ko", "name": "Knockout test", "format": "knockout",
+        "games_per_pairing": 2,
+        "engines": [{"id": p, "name": p.upper(), "executable": "/bin/true"}
+                    for p in "abcd"],
+    }
+    config.write_text(json.dumps(data))
+    assert main([str(database), "create", str(config)]) == 0
+    with TournamentStore(database) as store:
+        store.initialize()
+        assert len(store.knockout_matches("ko", 1)) == 2
+        assert len(store.games("ko")) == 4
+
+    calls = []
+    def fake_game(_config, white, black, pgn, _log):
+        calls.append((white.id, black.id, pgn.name))
+        # First match draws twice, then player1 wins sudden death.
+        if len(calls) <= 2:
+            return 0, "1/2-1/2"
+        return 0, "1-0"
+    monkeypatch.setattr("pytourney.cli.run_xboard_game", fake_game)
+
+    assert main([str(database), "run", "ko", "--max-games", "5"]) == 0
+    with TournamentStore(database) as store:
+        store.initialize()
+        assert len(store.knockout_match_games("ko", 1, 1)) == 3
+        assert store.knockout_matches("ko", 1)[0]["status"] == "completed"
+        assert len(store.knockout_matches("ko", 2)) == 1
+        assert len(store.games("ko",)) == 7
+    assert "Round 2, match 1" in capsys.readouterr().out
+    assert main([str(database), "run", "ko"]) == 0
+    with TournamentStore(database) as store:
+        store.initialize()
+        final = store.knockout_matches("ko", 2)[0]
+        assert final["status"] == "completed"
+        assert store.tournament("ko")["status"] == "finished"
+
+
+def test_knockout_migration_v3_preserves_existing_tournaments(tmp_path):
+    import sqlite3
+    database = tmp_path / "migration.sqlite3"
+    with sqlite3.connect(database) as db:
+        db.executescript("""
+            CREATE TABLE schema_info(version INTEGER NOT NULL);
+            INSERT INTO schema_info VALUES (3);
+            CREATE TABLE tournaments(
+                id TEXT PRIMARY KEY, name TEXT NOT NULL,
+                format TEXT NOT NULL CHECK(format IN ('round_robin','swiss')),
+                rounds INTEGER, status TEXT NOT NULL, config_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+            CREATE TABLE players(tournament_id TEXT REFERENCES tournaments(id),
+                player_id TEXT, name TEXT, seed INTEGER);
+            CREATE TABLE games(id INTEGER PRIMARY KEY, tournament_id TEXT REFERENCES tournaments(id),
+                round_no INTEGER, board_no INTEGER, white_id TEXT, black_id TEXT, status TEXT,
+                result TEXT, termination TEXT, pgn_path TEXT, stdout_path TEXT, stderr_path TEXT,
+                started_at TEXT, finished_at TEXT, float_type TEXT, violations_json TEXT DEFAULT '[]');
+            CREATE TABLE byes(id INTEGER PRIMARY KEY, tournament_id TEXT REFERENCES tournaments(id),
+                round_no INTEGER, board_no INTEGER, player_id TEXT, bye_type TEXT, points REAL,
+                float_type TEXT, violations_json TEXT DEFAULT '[]');
+            INSERT INTO tournaments(id,name,format,rounds,status) VALUES ('old','Old','round_robin',NULL,'created');
+        """)
+    with TournamentStore(database) as store:
+        store.initialize()
+        assert store.schema_version() == 4
+        assert store.tournament("old")["format"] == "round_robin"
+        assert "match_no" in {r["name"] for r in store.db.execute("PRAGMA table_info(games)")}
+        store.create_tournament("ko", "KO", TournamentFormat.KNOCKOUT,
+            [Player("a","A"),Player("b","B")], config={"format":"knockout"},
+            initial_knockout_pairings=generate_knockout_pairings(["a","b"]), games_per_match=1)
+        assert len(store.games("ko")) == 1
+
