@@ -7,8 +7,101 @@ from collections import Counter
 from .storage import TournamentStore
 
 
+def _format_match_points(points: float) -> str:
+    """Format a match score using ½ for a half-point."""
+    whole = int(points)
+    fraction = points - whole
+    if abs(fraction) < 1e-9:
+        return str(whole)
+    if abs(fraction - 0.5) < 1e-9:
+        return f"{whole}½" if whole else "½"
+    return format(points, ".15g")
+
+
+def _format_swiss_crosstable(store: TournamentStore, tournament_id: str) -> str:
+    tournament = store.tournament(tournament_id)
+    standings = store.standings(tournament_id)
+    players = {row["player_id"]: row for row in store.players(tournament_id)}
+    rank_by_id = {
+        row["player_id"]: rank for rank, row in enumerate(standings, start=1)
+    }
+    rounds = int(tournament["rounds"] or 0)
+
+    # Each cell records the opponent's current rank, the player's color,
+    # and the result from that player's point of view.
+    cells = {
+        (player_id, round_no): "-"
+        for player_id in players
+        for round_no in range(1, rounds + 1)
+    }
+    result_points = {
+        "1-0": (1.0, 0.0),
+        "0-1": (0.0, 1.0),
+        "1/2-1/2": (0.5, 0.5),
+    }
+    for game in store.games(tournament_id):
+        white_id, black_id = game["white_id"], game["black_id"]
+        if game["status"] == "completed" and game["result"] in result_points:
+            white_points, black_points = result_points[game["result"]]
+            white_result = _format_match_points(white_points)
+            black_result = _format_match_points(black_points)
+        else:
+            white_result = black_result = "."
+        cells[(white_id, game["round_no"])] = (
+            f"{rank_by_id[black_id]}w{white_result}"
+        )
+        cells[(black_id, game["round_no"])] = (
+            f"{rank_by_id[white_id]}b{black_result}"
+        )
+
+    for bye in store.byes(tournament_id):
+        cells[(bye["player_id"], bye["round_no"])] = (
+            f"bye{_format_match_points(float(bye['points']))}"
+        )
+
+    rank_width = max(3, len(str(len(standings))))
+    name_width = max(4, *(len(row["name"]) for row in standings))
+    round_labels = [f"{round_no}.Rd" for round_no in range(1, rounds + 1)]
+    round_widths = [
+        max(
+            len(label),
+            *(len(cells[(player_id, round_no)]) for player_id in players),
+        )
+        for round_no, label in enumerate(round_labels, start=1)
+    ]
+    points_width = max(3, *(len(f"{float(row['points']):.1f}") for row in standings))
+    sb_width = max(2, *(len(f"{float(row['sonneborn_berger']):.2f}") for row in standings))
+
+    header = f"{'Rk.':>{rank_width}}  {'Name':<{name_width}}"
+    for label, width in zip(round_labels, round_widths):
+        header += f" {label:>{width}}"
+    header += f" {'Pts':>{points_width}} {'SB':>{sb_width}}"
+    lines = [header, "-" * len(header)]
+
+    for rank, standing in enumerate(standings, start=1):
+        player_id = standing["player_id"]
+        line = f"{rank:>{rank_width}}  {standing['name']:<{name_width}}"
+        for round_no, width in enumerate(round_widths, start=1):
+            line += f" {cells[(player_id, round_no)]:>{width}}"
+        line += (
+            f" {float(standing['points']):>{points_width}.1f}"
+            f" {float(standing['sonneborn_berger']):>{sb_width}.2f}"
+        )
+        lines.append(line)
+
+    lines.extend([
+        "",
+        "Round entries show opponent rank, color (w/b), and result; ½ denotes a draw.",
+        "BYE entries show the points awarded.",
+    ])
+    return "\n".join(lines)
+
+
 def format_crosstable(store: TournamentStore, tournament_id: str) -> str:
-    store.tournament(tournament_id)
+    tournament = store.tournament(tournament_id)
+    if tournament["format"] == "swiss":
+        return _format_swiss_crosstable(store, tournament_id)
+
     standings = store.standings(tournament_id)
     players_by_id = {
         row["player_id"]: row for row in store.players(tournament_id)
@@ -39,8 +132,7 @@ def format_crosstable(store: TournamentStore, tournament_id: str) -> str:
             elif (player_id, opponent_id) not in scores:
                 value = "."
             else:
-                points = scores[(player_id, opponent_id)]
-                value = str(int(points)) if points.is_integer() else f"{points:.1f}"
+                value = _format_match_points(scores[(player_id, opponent_id)])
             fields.append(f"{value:>{cell_width}}")
         line = (
             f"{index:>3}  {player['name']:<{name_width}} "
@@ -52,9 +144,6 @@ def format_crosstable(store: TournamentStore, tournament_id: str) -> str:
         lines.append(line)
 
     lines.extend(["", "Column numbers identify the engines in the leftmost column.", ""])
-    if store.tournament(tournament_id)["format"] == "swiss":
-        lines.append("Swiss byes contribute points but have no opponent in the crosstable.")
-        lines.append("")
     lines.append("Standings:")
     tie_counts = Counter(
         (float(row["points"]), float(row["sonneborn_berger"]))

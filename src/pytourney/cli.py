@@ -213,6 +213,25 @@ def _generate_next_swiss_round(
     return True
 
 
+def _next_game_to_play(
+    store: TournamentStore, tournament_id: str, tournament_format: str,
+) -> dict | None:
+    """Select the next game, saving the highest Swiss boards for last."""
+    if tournament_format == TournamentFormat.SWISS.value:
+        pending = {"scheduled", "interrupted"}
+        # Games are stored in ascending round/board order. Dutch pairings put
+        # the strongest score group on board 1, so reverse the board order for
+        # play while leaving official board numbers and pairing reports intact.
+        return next(
+            (
+                game for game in reversed(store.games(tournament_id))
+                if game["status"] in pending
+            ),
+            None,
+        )
+    return store.next_game(tournament_id)
+
+
 def _run_tournament(store: TournamentStore, tournament_id: str, max_games: int | None) -> int:
     config = _load_saved_config(store, tournament_id)
     tournament = store.tournament(tournament_id)
@@ -237,7 +256,7 @@ def _run_tournament(store: TournamentStore, tournament_id: str, max_games: int |
     store.set_tournament_status(tournament_id, TournamentStatus.RUNNING)
     try:
         while max_games is None or completed_this_run < max_games:
-            game = store.next_game(tournament_id)
+            game = _next_game_to_play(store, tournament_id, tournament["format"])
             if game is None:
                 if _generate_next_swiss_round(store, tournament_id, config):
                     continue

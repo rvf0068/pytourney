@@ -90,7 +90,9 @@ controls are the same as for round-robin events.
 
 The first round is created with the tournament, so `pairings` can be used to
 inspect it before starting. Later rounds are generated only after every game
-in the current round has completed. A pairing-allocated bye is stored as a
+in the current round has completed. Games are played from the highest board
+number down to board 1, leaving the leading score group until last; the official
+board numbers shown in pairings are unchanged. A pairing-allocated bye is stored as a
 separate record, counts toward the player's points, and is not sent to XBoard.
 The Dutch adapter reconstructs scores, color histories, float histories,
 bye eligibility, and prior opponents from SQLite before generating a round.
@@ -103,7 +105,10 @@ pytourney club-cup pairings
 pytourney club-cup run
 ```
 
-A Swiss round's pairings are numbered by round and board. A bye appears as a
+A Swiss crosstable has one column per round. Each entry gives the opponent's
+rank, the player's color (`w` or `b`), and the result from that player's point
+of view; draws are shown as `½`. A bye is shown with its awarded points. A
+Swiss round's pairings are numbered by round and board. A bye appears as a
 pairing row but does not count as a played game. Interrupted and failed games
 retain the same recovery rules as round-robin games; a later round is never
 generated while a game in the current round is unfinished.
