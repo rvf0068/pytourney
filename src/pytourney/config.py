@@ -54,7 +54,7 @@ class TournamentConfig:
         if not isinstance(raw, dict):
             raise ValueError("configuration root must be a JSON object")
         tournament_format = raw.get("format", "round_robin")
-        if tournament_format not in {"round_robin", "swiss"}:
+        if not isinstance(tournament_format, str) or tournament_format not in {"round_robin", "swiss"}:
             raise ValueError("format must be 'round_robin' or 'swiss'")
 
         tournament_id = _required_string(raw, "id")
