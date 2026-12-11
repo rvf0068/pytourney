@@ -310,6 +310,31 @@ class TournamentStore:
                 raise ValueError("knockout pairings cannot be combined with a separate schedule")
             from .knockout import game_schedule
             pairings = list(initial_knockout_pairings)
+            expected_matches = len(player_list) // 2
+            match_numbers: set[int] = set()
+            paired_players: set[str] = set()
+            for pairing in pairings:
+                match_no = getattr(pairing, "match_no", None)
+                player1 = getattr(pairing, "player1_id", None)
+                player2 = getattr(pairing, "player2_id", None)
+                if isinstance(match_no, bool) or not isinstance(match_no, int) or match_no < 1:
+                    raise ValueError("knockout match numbers must be positive integers")
+                if match_no in match_numbers:
+                    raise ValueError(f"duplicate knockout match number: {match_no}")
+                match_numbers.add(match_no)
+                if not isinstance(player1, str) or player1 not in player_ids:
+                    raise ValueError(f"knockout match has an unknown player: {player1!r}")
+                if not isinstance(player2, str) or player2 not in player_ids:
+                    raise ValueError(f"knockout match has an unknown player: {player2!r}")
+                if player1 == player2:
+                    raise ValueError("a player cannot play against itself in a knockout match")
+                if player1 in paired_players or player2 in paired_players:
+                    raise ValueError("a player appears in more than one first-round knockout match")
+                paired_players.update((player1, player2))
+            if len(pairings) != expected_matches or match_numbers != set(range(1, expected_matches + 1)):
+                raise ValueError("first knockout round must contain consecutive match numbers and pair every player exactly once")
+            if paired_players != player_ids:
+                raise ValueError("first knockout round must pair every registered player exactly once")
             game_list = game_schedule(1, pairings, games_per_match)
             knockout_rows = [
                 (tournament_id, 1, p.match_no, p.player1_id, p.player2_id,

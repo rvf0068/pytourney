@@ -111,11 +111,14 @@ def _format_knockout_crosstable(store: TournamentStore, tournament_id: str) -> s
                 score[game["white_id"]] += 1
             elif game["result"] == "0-1":
                 score[game["black_id"]] += 1
+            elif game["result"] == "1/2-1/2":
+                score[match["player1_id"]] += 0.5
+                score[match["player2_id"]] += 0.5
         winner = players.get(match["winner_id"], "—")
         lines.append(
             f"{match['round_no']:>5}  {match['match_no']:>5}  "
             f"{players[match['player1_id']]:<32} {players[match['player2_id']]:<32} "
-            f"{score[match['player1_id']]}–{score[match['player2_id']]}  {winner}"
+            f"{score[match['player1_id']]:g}–{score[match['player2_id']]:g}  {winner}"
         )
     return "\n".join(lines)
 

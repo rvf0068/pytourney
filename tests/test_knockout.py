@@ -126,3 +126,23 @@ def test_knockout_status_reports_round_and_match_progress(tmp_path, capsys):
     output = capsys.readouterr().out
     assert "Rounds: 1/1" in output
     assert "matches decided=0/1" in output
+
+
+def test_storage_rejects_malformed_initial_knockout_bracket_atomically(tmp_path):
+    from pytourney.knockout import KnockoutPairing
+
+    with TournamentStore(tmp_path / "invalid-bracket.sqlite3") as store:
+        store.initialize()
+        players = [Player("a", "A"), Player("b", "B"), Player("c", "C"), Player("d", "D")]
+        with pytest.raises(ValueError, match="unknown player"):
+            store.create_tournament(
+                "bad", "Bad bracket", TournamentFormat.KNOCKOUT, players,
+                initial_knockout_pairings=[
+                    KnockoutPairing(1, "a", "missing"),
+                    KnockoutPairing(2, "b", "c"),
+                ],
+            )
+        assert store.tournaments() == []
+        assert store.players("bad") == []
+        assert store.games("bad") == []
+        assert store.knockout_matches("bad") == []
