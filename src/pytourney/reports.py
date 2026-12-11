@@ -106,7 +106,7 @@ def format_pairings(store: TournamentStore, tournament_id: str) -> str:
             else:
                 lines.append(
                     f"Round {round_no}, board {board_no}: {players[row['player_id']]} "
-                    f"- bye ({row['bye_type']}, {float(row['points']):.1f} pt)"
+                    f"- bye ({row['bye_type']}, {format(float(row['points']), '.15g')} pt)"
                 )
     else:
         for game_number, game in enumerate(games, start=1):
