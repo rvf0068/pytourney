@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .models import validate_bye_value
+
 
 @dataclass(frozen=True, slots=True)
 class EngineConfig:
@@ -39,6 +41,9 @@ class TournamentConfig:
     increment: int = 0
     moves_per_session: int = 0
     games_per_pairing: int = 2
+    format: str = "round_robin"
+    rounds: int | None = None
+    bye_value: float = 1.0
 
     @classmethod
     def from_file(cls, path: str | Path) -> "TournamentConfig":
@@ -49,8 +54,9 @@ class TournamentConfig:
             raise ValueError(f"cannot read configuration {config_path}: {exc}") from exc
         if not isinstance(raw, dict):
             raise ValueError("configuration root must be a JSON object")
-        if raw.get("format", "round_robin") != "round_robin":
-            raise ValueError("this release supports only round_robin tournaments")
+        tournament_format = raw.get("format", "round_robin")
+        if not isinstance(tournament_format, str) or tournament_format not in {"round_robin", "swiss"}:
+            raise ValueError("format must be 'round_robin' or 'swiss'")
 
         tournament_id = _required_string(raw, "id")
         if not re.fullmatch(r"[A-Za-z0-9_.-]+", tournament_id):
@@ -106,6 +112,11 @@ class TournamentConfig:
         increment = _positive_int(tc, "increment_seconds", 0, allow_zero=True)
         moves = _positive_int(tc, "moves_per_session", 0, allow_zero=True)
         games_per_pairing = _positive_int(raw, "games_per_pairing", 2, allow_zero=False)
+        rounds = (
+            _positive_int(raw, "rounds", 0, allow_zero=False)
+            if tournament_format == "swiss" else None
+        )
+        bye_value = validate_bye_value(raw.get("bye_value", 1.0))
         xboard = raw.get("xboard", "xboard")
         if not isinstance(xboard, str) or not xboard:
             raise ValueError("xboard must be a nonempty executable path")
@@ -123,6 +134,9 @@ class TournamentConfig:
             increment=increment,
             moves_per_session=moves,
             games_per_pairing=games_per_pairing,
+            format=tournament_format,
+            rounds=rounds,
+            bye_value=float(bye_value),
         )
 
 

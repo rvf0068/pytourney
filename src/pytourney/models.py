@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -50,3 +51,17 @@ def validate_result(result: str) -> None:
             f"invalid chess result {result!r}; expected one of "
             f"{', '.join(sorted(VALID_RESULTS))}"
         )
+
+
+
+def validate_bye_value(value: object) -> float:
+    """Return a finite, nonnegative bye score representable by SQLite REAL."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("bye_value must be a finite nonnegative number")
+    try:
+        number = float(value)
+    except (OverflowError, ValueError):
+        raise ValueError("bye_value must be a finite nonnegative number") from None
+    if not math.isfinite(number) or number < 0:
+        raise ValueError("bye_value must be a finite nonnegative number")
+    return number

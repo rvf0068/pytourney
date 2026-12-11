@@ -7,10 +7,13 @@ import sqlite3
 from pathlib import Path
 from typing import Iterable
 
-from .models import GameResult, Player, TournamentFormat, TournamentStatus, validate_result
+from .models import (
+    GameResult, Player, TournamentFormat, TournamentStatus,
+    validate_bye_value, validate_result,
+)
 from .round_robin import ScheduledGame
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_info (version INTEGER NOT NULL);
@@ -47,6 +50,8 @@ CREATE TABLE IF NOT EXISTS games (
     stderr_path TEXT,
     started_at TEXT,
     finished_at TEXT,
+    float_type TEXT,
+    violations_json TEXT NOT NULL DEFAULT '[]',
     UNIQUE (tournament_id, round_no, board_no),
     CHECK (white_id != black_id)
 );
@@ -54,6 +59,21 @@ CREATE INDEX IF NOT EXISTS games_by_tournament_round
     ON games(tournament_id, round_no, board_no);
 CREATE INDEX IF NOT EXISTS games_by_tournament_status
     ON games(tournament_id, status);
+CREATE TABLE IF NOT EXISTS byes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tournament_id TEXT NOT NULL REFERENCES tournaments(id) ON DELETE CASCADE,
+    round_no INTEGER NOT NULL,
+    board_no INTEGER NOT NULL,
+    player_id TEXT NOT NULL,
+    bye_type TEXT NOT NULL CHECK (bye_type IN ('U', 'F', 'H', 'Z')),
+    points REAL NOT NULL,
+    float_type TEXT,
+    violations_json TEXT NOT NULL DEFAULT '[]',
+    UNIQUE (tournament_id, round_no, board_no),
+    UNIQUE (tournament_id, round_no, player_id)
+);
+CREATE INDEX IF NOT EXISTS byes_by_tournament_round
+    ON byes(tournament_id, round_no, board_no);
 """
 
 
@@ -100,8 +120,22 @@ class TournamentStore:
                         self.db.execute(
                             "ALTER TABLE tournaments ADD COLUMN config_json TEXT NOT NULL DEFAULT '{}'"
                         )
-                    self.db.execute("UPDATE schema_info SET version=?", (SCHEMA_VERSION,))
-                elif version != SCHEMA_VERSION:
+                    version = 2
+                    self.db.execute("UPDATE schema_info SET version=2")
+                if version == 2:
+                    columns = {
+                        column["name"]
+                        for column in self.db.execute("PRAGMA table_info(games)")
+                    }
+                    if "float_type" not in columns:
+                        self.db.execute("ALTER TABLE games ADD COLUMN float_type TEXT")
+                    if "violations_json" not in columns:
+                        self.db.execute(
+                            "ALTER TABLE games ADD COLUMN violations_json TEXT NOT NULL DEFAULT '[]'"
+                        )
+                    version = 3
+                    self.db.execute("UPDATE schema_info SET version=3")
+                if version != SCHEMA_VERSION:
                     raise RuntimeError(
                         f"database schema {version} is unsupported; expected {SCHEMA_VERSION}"
                     )
@@ -125,6 +159,8 @@ class TournamentStore:
         config: dict | None = None,
         schedule: Iterable[ScheduledGame] | None = None,
         replace_existing: bool = False,
+        initial_swiss_pairings: Iterable[object] | None = None,
+        bye_value: float = 1.0,
     ) -> None:
         player_list = list(players)
         if len(player_list) < 2:
@@ -143,8 +179,71 @@ class TournamentStore:
             if game.white_id == game.black_id:
                 raise ValueError("a player cannot play against itself")
 
+        initial_game_rows = []
+        initial_bye_rows = []
+        if initial_swiss_pairings is not None:
+            if tournament_format is not TournamentFormat.SWISS:
+                raise ValueError("initial Swiss pairings require a Swiss tournament")
+            if game_list:
+                raise ValueError("supply either a schedule or initial Swiss pairings, not both")
+            initial_bye_value = validate_bye_value(bye_value)
+            seen: set[str] = set()
+            board_numbers: set[int] = set()
+            bye_points = {
+                "U": initial_bye_value, "F": 1.0, "H": 0.5, "Z": 0.0
+            }
+            for pairing in initial_swiss_pairings:
+                board_no = getattr(pairing, "board_no", None)
+                white_id = getattr(pairing, "white_id", None)
+                black_id = getattr(pairing, "black_id", None)
+                float_type = getattr(pairing, "float_type", None)
+                violations = getattr(pairing, "violations", ())
+                if isinstance(board_no, bool) or not isinstance(board_no, int) or board_no < 1:
+                    raise ValueError("Swiss pairing board numbers must be positive integers")
+                if board_no in board_numbers:
+                    raise ValueError(f"duplicate Swiss board number: {board_no}")
+                board_numbers.add(board_no)
+                if not isinstance(white_id, str) or white_id not in player_ids:
+                    raise ValueError(f"Swiss pairing has an unknown player: {white_id!r}")
+                participants = [white_id]
+                if black_id is not None:
+                    if not isinstance(black_id, str) or black_id not in player_ids:
+                        raise ValueError(f"Swiss pairing has an unknown player: {black_id!r}")
+                    if black_id == white_id:
+                        raise ValueError("a player cannot play against itself")
+                    participants.append(black_id)
+                if any(player_id in seen for player_id in participants):
+                    raise ValueError("a player appears more than once in the Swiss round")
+                seen.update(participants)
+                if float_type is not None and float_type not in {"up", "down", "none"}:
+                    raise ValueError(f"invalid float type: {float_type!r}")
+                if not isinstance(violations, (list, tuple)) or not all(
+                    isinstance(value, str) for value in violations
+                ):
+                    raise ValueError("pairing violations must be strings")
+                violations_json = json.dumps(list(violations), ensure_ascii=False)
+                if black_id is None:
+                    bye_type = getattr(pairing, "bye_type", None)
+                    if bye_type not in bye_points:
+                        raise ValueError(f"invalid Swiss bye type: {bye_type!r}")
+                    initial_bye_rows.append((
+                        tournament_id, 1, board_no, white_id, bye_type,
+                        bye_points[bye_type], float_type, violations_json,
+                    ))
+                else:
+                    initial_game_rows.append((
+                        tournament_id, 1, board_no, white_id, black_id,
+                        "scheduled", float_type, violations_json,
+                    ))
+            if seen != player_ids:
+                raise ValueError(
+                    "initial Swiss round must pair every registered player exactly once; "
+                    f"missing={sorted(player_ids - seen)}"
+                )
+
         config_json = json.dumps(config or {}, ensure_ascii=False)
-        # Replacement and full schedule insertion must succeed or roll back together.
+        # Tournament rows, players, and the initial schedule/bye rows commit
+        # together so a failed initial round cannot leave a partial tournament.
         with self.db:
             existing = self.db.execute(
                 "SELECT 1 FROM tournaments WHERE id=?", (tournament_id,)
@@ -167,12 +266,28 @@ class TournamentStore:
                 [(tournament_id, player.id, player.name, seed)
                  for seed, player in enumerate(player_list, start=1)],
             )
-            self.db.executemany(
-                """INSERT INTO games(tournament_id, round_no, board_no, white_id, black_id, status)
-                   VALUES (?, ?, ?, ?, ?, 'scheduled')""",
-                [(tournament_id, game.round_no, game.board_no, game.white_id, game.black_id)
-                 for game in game_list],
-            )
+            if initial_swiss_pairings is None:
+                self.db.executemany(
+                    """INSERT INTO games(tournament_id, round_no, board_no, white_id, black_id, status)
+                       VALUES (?, ?, ?, ?, ?, 'scheduled')""",
+                    [(tournament_id, game.round_no, game.board_no, game.white_id, game.black_id)
+                     for game in game_list],
+                )
+            else:
+                self.db.executemany(
+                    """INSERT INTO games(
+                           tournament_id, round_no, board_no, white_id, black_id,
+                           status, float_type, violations_json
+                       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                    initial_game_rows,
+                )
+                self.db.executemany(
+                    """INSERT INTO byes(
+                           tournament_id, round_no, board_no, player_id, bye_type,
+                           points, float_type, violations_json
+                       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                    initial_bye_rows,
+                )
 
     def add_schedule(self, tournament_id: str, games: Iterable[ScheduledGame]) -> None:
         game_list = list(games)
@@ -194,6 +309,131 @@ class TournamentStore:
                    VALUES (?, ?, ?, ?, ?, 'scheduled')""",
                 [(tournament_id, g.round_no, g.board_no, g.white_id, g.black_id)
                  for g in game_list],
+            )
+
+    def byes(self, tournament_id: str) -> list[dict]:
+        rows = self.db.execute(
+            """SELECT * FROM byes WHERE tournament_id=?
+               ORDER BY round_no, board_no""", (tournament_id,),
+        )
+        result = []
+        for row in rows:
+            value = dict(row)
+            value["violations"] = json.loads(value.pop("violations_json"))
+            result.append(value)
+        return result
+
+    def latest_swiss_round(self, tournament_id: str) -> int:
+        self.tournament(tournament_id)
+        game_row = self.db.execute(
+            "SELECT COALESCE(MAX(round_no), 0) AS n FROM games WHERE tournament_id=?",
+            (tournament_id,),
+        ).fetchone()
+        bye_row = self.db.execute(
+            "SELECT COALESCE(MAX(round_no), 0) AS n FROM byes WHERE tournament_id=?",
+            (tournament_id,),
+        ).fetchone()
+        return max(int(game_row["n"]), int(bye_row["n"]))
+
+    def swiss_round_complete(self, tournament_id: str, round_no: int) -> bool:
+        rows = self.db.execute(
+            "SELECT status FROM games WHERE tournament_id=? AND round_no=?",
+            (tournament_id, round_no),
+        ).fetchall()
+        return bool(rows) and all(row["status"] == "completed" for row in rows)
+
+    def add_swiss_round(
+        self, tournament_id: str, round_no: int, pairings: Iterable[object],
+        *, bye_value: float = 1.0,
+    ) -> None:
+        tournament = self.tournament(tournament_id)
+        if tournament["format"] != TournamentFormat.SWISS.value:
+            raise ValueError("Swiss rounds can only be added to a Swiss tournament")
+        if isinstance(round_no, bool) or not isinstance(round_no, int) or round_no < 1:
+            raise ValueError("round_no must be a positive integer")
+        if round_no > int(tournament["rounds"]):
+            raise ValueError("round_no exceeds the tournament's configured rounds")
+        bye_value = validate_bye_value(bye_value)
+
+        rows = list(pairings)
+        if not rows:
+            raise ValueError("a Swiss round must contain at least one pairing")
+        known_players = {row["player_id"] for row in self.players(tournament_id)}
+        seen: set[str] = set()
+        board_numbers: set[int] = set()
+        games_to_insert = []
+        byes_to_insert = []
+        bye_points = {"U": float(bye_value), "F": 1.0, "H": 0.5, "Z": 0.0}
+        for pairing in rows:
+            board_no = getattr(pairing, "board_no", None)
+            white_id = getattr(pairing, "white_id", None)
+            black_id = getattr(pairing, "black_id", None)
+            float_type = getattr(pairing, "float_type", None)
+            violations = getattr(pairing, "violations", ())
+            if isinstance(board_no, bool) or not isinstance(board_no, int) or board_no < 1:
+                raise ValueError("Swiss pairing board numbers must be positive integers")
+            if board_no in board_numbers:
+                raise ValueError(f"duplicate Swiss board number: {board_no}")
+            board_numbers.add(board_no)
+            if not isinstance(white_id, str) or white_id not in known_players:
+                raise ValueError(f"Swiss pairing has an unknown player: {white_id!r}")
+            participants = [white_id]
+            if black_id is not None:
+                if not isinstance(black_id, str) or black_id not in known_players:
+                    raise ValueError(f"Swiss pairing has an unknown player: {black_id!r}")
+                if black_id == white_id:
+                    raise ValueError("a player cannot play against itself")
+                participants.append(black_id)
+            if any(player_id in seen for player_id in participants):
+                raise ValueError("a player appears more than once in the Swiss round")
+            seen.update(participants)
+            if float_type is not None and float_type not in {"up", "down", "none"}:
+                raise ValueError(f"invalid float type: {float_type!r}")
+            if not isinstance(violations, (list, tuple)) or not all(
+                isinstance(value, str) for value in violations
+            ):
+                raise ValueError("pairing violations must be strings")
+            violations_json = json.dumps(list(violations), ensure_ascii=False)
+            if black_id is None:
+                bye_type = getattr(pairing, "bye_type", None)
+                if bye_type not in bye_points:
+                    raise ValueError(f"invalid Swiss bye type: {bye_type!r}")
+                byes_to_insert.append((
+                    tournament_id, round_no, board_no, white_id, bye_type,
+                    bye_points[bye_type], float_type, violations_json,
+                ))
+            else:
+                games_to_insert.append((
+                    tournament_id, round_no, board_no, white_id, black_id,
+                    float_type, violations_json,
+                ))
+
+        if seen != known_players:
+            raise ValueError(
+                "Swiss round must pair every registered player exactly once; "
+                f"missing={sorted(known_players - seen)}"
+            )
+        with self.db:
+            latest = self.latest_swiss_round(tournament_id)
+            if round_no != latest + 1:
+                raise ValueError(
+                    f"Swiss rounds must be added consecutively; expected {latest + 1}"
+                )
+            if latest and not self.swiss_round_complete(tournament_id, latest):
+                raise ValueError("cannot add a Swiss round before the previous round is complete")
+            self.db.executemany(
+                """INSERT INTO games(
+                       tournament_id, round_no, board_no, white_id, black_id,
+                       status, float_type, violations_json
+                   ) VALUES (?, ?, ?, ?, ?, 'scheduled', ?, ?)""",
+                games_to_insert,
+            )
+            self.db.executemany(
+                """INSERT INTO byes(
+                       tournament_id, round_no, board_no, player_id, bye_type,
+                       points, float_type, violations_json
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                byes_to_insert,
             )
 
     def add_game(
@@ -327,7 +567,7 @@ class TournamentStore:
             row["player_id"]: {
                 "player_id": row["player_id"], "name": row["name"], "seed": row["seed"],
                 "played": 0, "wins": 0, "draws": 0, "losses": 0, "points": 0.0,
-                "sonneborn_berger": 0.0,
+                "byes": 0, "sonneborn_berger": 0.0,
             } for row in players
         }
         points_against: dict[str, dict[str, float]] = {
@@ -365,9 +605,16 @@ class TournamentStore:
                 points_against[black_id].get(white_id, 0.0) + black_points
             )
 
+        for bye in self.db.execute(
+            "SELECT player_id, points FROM byes WHERE tournament_id=?",
+            (tournament_id,),
+        ):
+            table[bye["player_id"]]["points"] += float(bye["points"])
+            table[bye["player_id"]]["byes"] += 1
+
         # Each point scored against an opponent is weighted by that opponent's
-        # final tournament score. A win contributes one opponent score; a draw
-        # contributes half, including when two games are played per pairing.
+        # final tournament score. Byes add points but have no opponent and
+        # therefore do not contribute to Sonneborn-Berger.
         for player_id, row in table.items():
             row["sonneborn_berger"] = sum(
                 score * float(table[opponent_id]["points"])

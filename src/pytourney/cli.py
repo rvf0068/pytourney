@@ -14,6 +14,7 @@ from .reports import format_crosstable, format_pairings
 from .round_robin import generate_round_robin
 from .runner import run_xboard_game
 from .storage import TournamentStore
+from .swiss import generate_swiss_pairings
 
 
 _COMMANDS = {"init", "create", "status", "pairings", "crosstable", "retry-failed", "run"}
@@ -111,22 +112,49 @@ def _create_from_config(store: TournamentStore, path: Path, replace: bool) -> No
             if not directory.is_absolute():
                 directory = config_dir / directory
             engine_item["working_directory"] = str(directory.resolve())
-    schedule = generate_round_robin(
-        [engine.id for engine in config.engines],
-        games_per_pairing=config.games_per_pairing,
-    )
+    players = [Player(engine.id, engine.name) for engine in config.engines]
+    initial_swiss_pairings = None
+    if config.format == "swiss":
+        # Run the pairing engine before writing any tournament rows. The store
+        # then inserts the tournament, players, games, and byes atomically.
+        initial_swiss_pairings = generate_swiss_pairings(
+            [
+                {"player_id": player.id, "name": player.name, "seed": seed}
+                for seed, player in enumerate(players, start=1)
+            ],
+            [],
+            [],
+            round_number=1,
+            total_rounds=int(config.rounds),
+            bye_value=config.bye_value,
+        )
+        schedule = []
+    else:
+        schedule = generate_round_robin(
+            [engine.id for engine in config.engines],
+            games_per_pairing=config.games_per_pairing,
+        )
     store.create_tournament(
         config.id,
         config.name,
-        TournamentFormat.ROUND_ROBIN,
-        [Player(engine.id, engine.name) for engine in config.engines],
+        TournamentFormat(config.format),
+        players,
+        rounds=config.rounds,
         config=raw,
         schedule=schedule,
         replace_existing=replace,
+        initial_swiss_pairings=initial_swiss_pairings,
+        bye_value=config.bye_value,
     )
+    if config.format == "swiss":
+        games_count = len(store.games(config.id))
+        round_count = config.rounds
+    else:
+        games_count = len(schedule)
+        round_count = len({game.round_no for game in schedule})
     print(
         f"Created {config.name!r}: {len(config.engines)} engines, "
-        f"{len({g.round_no for g in schedule})} rounds, {len(schedule)} games."
+        f"{round_count} rounds, {games_count} games scheduled."
     )
 
 
@@ -150,9 +178,44 @@ def _config_from_saved_json(raw: dict) -> TournamentConfig:
         temp_path.unlink(missing_ok=True)
 
 
+def _generate_next_swiss_round(
+    store: TournamentStore, tournament_id: str, config: TournamentConfig,
+) -> bool:
+    """Persist the next Dutch round once the previous round is complete."""
+    tournament = store.tournament(tournament_id)
+    if tournament["format"] != TournamentFormat.SWISS.value:
+        return False
+    latest = store.latest_swiss_round(tournament_id)
+    total_rounds = int(tournament["rounds"])
+    if latest >= total_rounds:
+        return False
+    if latest and not store.swiss_round_complete(tournament_id, latest):
+        return False
+
+    round_no = latest + 1
+    pairings = generate_swiss_pairings(
+        store.players(tournament_id),
+        store.games(tournament_id),
+        store.byes(tournament_id),
+        round_number=round_no,
+        total_rounds=total_rounds,
+        bye_value=config.bye_value,
+    )
+    store.add_swiss_round(
+        tournament_id, round_no, pairings, bye_value=config.bye_value,
+    )
+    game_count = sum(not pairing.is_bye for pairing in pairings)
+    bye_count = len(pairings) - game_count
+    print(
+        f"Generated Swiss round {round_no}: {game_count} game(s), "
+        f"{bye_count} bye(s)."
+    )
+    return True
+
+
 def _run_tournament(store: TournamentStore, tournament_id: str, max_games: int | None) -> int:
     config = _load_saved_config(store, tournament_id)
-    store.tournament(tournament_id)  # Validate the requested tournament exists.
+    tournament = store.tournament(tournament_id)
     root = store.path.resolve().parent / f"{tournament_id}.games"
     root.mkdir(parents=True, exist_ok=True)
     engine_map = {engine.id: engine for engine in config.engines}
@@ -176,6 +239,8 @@ def _run_tournament(store: TournamentStore, tournament_id: str, max_games: int |
         while max_games is None or completed_this_run < max_games:
             game = store.next_game(tournament_id)
             if game is None:
+                if _generate_next_swiss_round(store, tournament_id, config):
+                    continue
                 break
             white = engine_map[game["white_id"]]
             black = engine_map[game["black_id"]]
@@ -186,10 +251,11 @@ def _run_tournament(store: TournamentStore, tournament_id: str, max_games: int |
                 game["id"], pgn_path=str(pgn_path),
                 stdout_path=str(log_path), stderr_path=str(log_path),
             )
-            print(
-                f"Game {game_numbers[game['id']]}: {white.name} - {black.name}",
-                flush=True,
-            )
+            if tournament["format"] == TournamentFormat.SWISS.value:
+                game_label = f"Round {game['round_no']}, board {game['board_no']}"
+            else:
+                game_label = f"Game {game_numbers[game['id']]}"
+            print(f"{game_label}: {white.name} - {black.name}", flush=True)
             try:
                 return_code, result = run_xboard_game(config, white, black, pgn_path, log_path)
             except KeyboardInterrupt:
@@ -207,6 +273,8 @@ def _run_tournament(store: TournamentStore, tournament_id: str, max_games: int |
                 )
                 completed_this_run += 1
                 print(f"  Result: {result}")
+                if tournament["format"] == TournamentFormat.SWISS.value:
+                    _generate_next_swiss_round(store, tournament_id, config)
             else:
                 store.mark_game_failed(
                     game["id"],
@@ -227,7 +295,11 @@ def _run_tournament(store: TournamentStore, tournament_id: str, max_games: int |
         for game in store.games(tournament_id)
     )
     failed = sum(game["status"] == "failed" for game in store.games(tournament_id))
-    if pending == 0 and failed == 0:
+    all_rounds_generated = (
+        tournament["format"] != TournamentFormat.SWISS.value
+        or store.latest_swiss_round(tournament_id) >= int(tournament["rounds"])
+    )
+    if pending == 0 and failed == 0 and all_rounds_generated:
         store.set_tournament_status(tournament_id, TournamentStatus.FINISHED)
         print("Tournament finished.")
     else:
@@ -263,11 +335,14 @@ def main(argv: list[str] | None = None) -> int:
                 counts = {}
                 for game in store.games(tournament_id):
                     counts[game["status"]] = counts.get(game["status"], 0) + 1
+                bye_count = len(store.byes(tournament_id)) if tournament["format"] == "swiss" else 0
                 print(f"{tournament['name']} [{tournament['id']}]: {tournament['status']}")
                 print(
                     "Games: "
                     + ", ".join(f"{key}={value}" for key, value in sorted(counts.items()))
                 )
+                if tournament["format"] == "swiss":
+                    print(f"Rounds: {store.latest_swiss_round(tournament_id)}/{tournament['rounds']}; byes={bye_count}")
             elif args.command == "pairings":
                 print(format_pairings(store, tournament_id))
             elif args.command == "crosstable":

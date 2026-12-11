@@ -244,3 +244,112 @@ def test_equal_points_and_sonneborn_berger_share_a_rank(tmp_path):
         assert "1=. Beta" in report
         assert "1=. Gamma" in report
         assert "Equal ranks indicate identical points and Sonneborn-Berger scores" in report
+
+
+
+def test_swiss_cli_generates_rounds_after_completion_and_resumes(tmp_path, monkeypatch, capsys):
+    config = tmp_path / "swiss.json"
+    database = tmp_path / "swiss.sqlite3"
+    data = {
+        "id": "swiss",
+        "name": "Swiss test",
+        "format": "swiss",
+        "rounds": 3,
+        "engines": [
+            {"id": player, "name": f"Engine {player}", "executable": "/bin/true"}
+            for player in ("a", "b", "c", "d")
+        ],
+    }
+    config.write_text(json.dumps(data), encoding="utf-8")
+
+    assert main([str(database), "create", str(config)]) == 0
+    with TournamentStore(database) as store:
+        store.initialize()
+        assert store.latest_swiss_round("swiss") == 1
+        assert len(store.games("swiss")) == 2
+
+    assert main([str(database), "pairings"]) == 0
+    assert "Round 1, board" in capsys.readouterr().out
+
+    calls = []
+    def fake_game(_config, white, black, _pgn, _log):
+        calls.append((white.id, black.id))
+        return 0, "1-0"
+    monkeypatch.setattr("pytourney.cli.run_xboard_game", fake_game)
+
+    assert main([str(database), "run", "swiss", "--max-games", "2"]) == 0
+    with TournamentStore(database) as store:
+        store.initialize()
+        assert store.latest_swiss_round("swiss") == 2
+        assert sum(g["status"] == "completed" for g in store.games("swiss")) == 2
+        assert sum(g["status"] == "scheduled" for g in store.games("swiss")) == 2
+    assert len(calls) == 2
+
+    assert main([str(database), "run", "swiss"]) == 0
+    with TournamentStore(database) as store:
+        store.initialize()
+        assert store.latest_swiss_round("swiss") == 3
+        assert {g["status"] for g in store.games("swiss")} == {"completed"}
+        assert store.tournament("swiss")["status"] == "finished"
+    assert len(calls) == 6
+
+
+
+def test_swiss_create_pairing_failure_leaves_database_unchanged(tmp_path, monkeypatch):
+    config = tmp_path / "failed-pairing.json"
+    database = tmp_path / "failed-pairing.sqlite3"
+    data = {
+        "id": "failed-swiss",
+        "name": "Failed Swiss",
+        "format": "swiss",
+        "rounds": 3,
+        "engines": [
+            {"id": player, "name": f"Engine {player}", "executable": "/bin/true"}
+            for player in ("a", "b", "c", "d", "e")
+        ],
+    }
+    config.write_text(json.dumps(data), encoding="utf-8")
+
+    def fail_pairing(*_args, **_kwargs):
+        raise ValueError("synthetic Dutch pairing failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("pytourney.cli.generate_swiss_pairings", fail_pairing)
+        assert main([str(database), "create", str(config)]) == 2
+
+    with TournamentStore(database) as store:
+        store.initialize()
+        assert store.tournaments() == []
+        assert store.players("failed-swiss") == []
+        assert store.games("failed-swiss") == []
+        assert store.byes("failed-swiss") == []
+
+    # Retrying the exact same config succeeds; failed pairing generation left no
+    # reserved tournament ID behind.
+    assert main([str(database), "create", str(config)]) == 0
+    with TournamentStore(database) as store:
+        store.initialize()
+        assert store.latest_swiss_round("failed-swiss") == 1
+
+
+def test_swiss_pairings_display_exact_configured_bye_value(tmp_path, capsys):
+    config = tmp_path / "precise-bye.json"
+    database = tmp_path / "precise-bye.sqlite3"
+    data = {
+        "id": "precise-bye",
+        "name": "Precise Bye",
+        "format": "swiss",
+        "rounds": 2,
+        "bye_value": 0.75,
+        "engines": [
+            {"id": f"p{i}", "name": f"Player {i}", "executable": "/bin/true"}
+            for i in range(1, 6)
+        ],
+    }
+    config.write_text(json.dumps(data), encoding="utf-8")
+
+    assert main([str(database), "create", str(config)]) == 0
+    assert main([str(database), "pairings"]) == 0
+    output = capsys.readouterr().out
+    assert "0.75 pt" in output
+    assert "0.8 pt" not in output
