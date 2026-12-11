@@ -66,7 +66,7 @@ def test_knockout_auto_advances_and_plays_sudden_death(tmp_path, monkeypatch, ca
         assert store.knockout_matches("ko", 1)[0]["status"] == "completed"
         assert len(store.knockout_matches("ko", 2)) == 1
         assert len(store.games("ko",)) == 7
-    assert "Round 2, match 1" in capsys.readouterr().out
+    assert "Generated knockout round 2: 1 match(es)." in capsys.readouterr().out
     assert main([str(database), "run", "ko"]) == 0
     with TournamentStore(database) as store:
         store.initialize()
