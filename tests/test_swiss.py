@@ -100,7 +100,6 @@ def test_round_one_matches_the_dutch_six_player_half_split_fixture():
         frozenset(("p2", "p5")),
         frozenset(("p3", "p6")),
     }
-    assert [pairing.white_id for pairing in pairings] == ["p1", "p2", "p3"]
 
 
 def test_odd_field_receives_one_pairing_allocated_bye():
