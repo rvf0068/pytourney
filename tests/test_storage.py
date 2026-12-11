@@ -28,7 +28,7 @@ def test_interrupted_games_do_not_count_until_completed(tmp_path):
         assert store.standings("t1")[0]["points"] == 1.0
 
 
-def test_schema_v1_migrates_to_v3(tmp_path):
+def test_schema_v1_migrates_to_v4(tmp_path):
     database = tmp_path / "old.sqlite3"
     with sqlite3.connect(database) as connection:
         connection.execute("CREATE TABLE schema_info(version INTEGER NOT NULL)")
@@ -40,7 +40,7 @@ def test_schema_v1_migrates_to_v3(tmp_path):
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
     with TournamentStore(database) as store:
         store.initialize()
-        assert store.schema_version() == 3
+        assert store.schema_version() == 4
         columns = {row["name"] for row in store.db.execute("PRAGMA table_info(tournaments)")}
         game_columns = {row["name"] for row in store.db.execute("PRAGMA table_info(games)")}
         assert "config_json" in columns
