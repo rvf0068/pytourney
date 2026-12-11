@@ -3,57 +3,206 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
+import json
+import sys
 from pathlib import Path
 
+from .config import TournamentConfig
+from .models import GameResult, Player, TournamentFormat, TournamentStatus
+from .reports import format_crosstable, format_pairings
+from .round_robin import generate_round_robin
+from .runner import run_xboard_game
 from .storage import TournamentStore
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="pytourney",
-        description="Manage chess-engine tournaments.",
-    )
-    parser.add_argument(
-        "--database",
-        type=Path,
-        default=Path("tournament.sqlite3"),
-        help="SQLite database path (default: tournament.sqlite3)",
-    )
-    subparsers = parser.add_subparsers(dest="command", required=True)
-
-    init_parser = subparsers.add_parser(
-        "init", help="initialize the tournament database"
-    )
-    init_parser.add_argument(
-        "--force",
-        action="store_true",
-        help="allow initialization when the database already exists",
-    )
-
-    subparsers.add_parser("check", help="check database access and schema version")
+    parser = argparse.ArgumentParser(prog="pytourney", description="Chess-engine tournament manager")
+    parser.add_argument("--database", type=Path, default=Path("tournament.sqlite3"),
+                        help="SQLite database (default: tournament.sqlite3)")
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("init", help="initialize the database")
+    create = sub.add_parser("create", help="create a round-robin tournament from JSON")
+    create.add_argument("config", type=Path)
+    create.add_argument("--replace", action="store_true", help="replace an existing tournament with the same ID")
+    for name, help_text in [
+        ("status", "show tournament status"),
+        ("pairings", "show scheduled games"),
+        ("crosstable", "show current crosstable and standings"),
+        ("retry-failed", "schedule failed games for another attempt"),
+        ("run", "play remaining games using XBoard"),
+    ]:
+        command = sub.add_parser(name, help=help_text)
+        command.add_argument("tournament_id")
+        if name == "run":
+            command.add_argument("--max-games", type=int, default=None,
+                                 help="stop after this many games (useful for testing)")
     return parser
+
+
+def _create_from_config(store: TournamentStore, path: Path, replace: bool) -> None:
+    config = TournamentConfig.from_file(path)
+    existing = store.db.execute("SELECT 1 FROM tournaments WHERE id=?", (config.id,)).fetchone()
+    if existing:
+        if not replace:
+            raise ValueError(f"tournament {config.id!r} already exists; use --replace to recreate it")
+        with store.db:
+            store.db.execute("DELETE FROM tournaments WHERE id=?", (config.id,))
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    config_dir = path.expanduser().resolve().parent
+    for engine_item in raw["engines"]:
+        working_directory = engine_item.get("working_directory")
+        if working_directory:
+            directory = Path(working_directory).expanduser()
+            if not directory.is_absolute():
+                directory = config_dir / directory
+            engine_item["working_directory"] = str(directory.resolve())
+    store.create_tournament(
+        config.id,
+        config.name,
+        TournamentFormat.ROUND_ROBIN,
+        [Player(engine.id, engine.name) for engine in config.engines],
+        config=raw,
+    )
+    schedule = generate_round_robin(
+        [engine.id for engine in config.engines],
+        games_per_pairing=config.games_per_pairing,
+    )
+    store.add_schedule(config.id, schedule)
+    print(f"Created {config.name!r}: {len(config.engines)} engines, "
+          f"{len({g.round_no for g in schedule})} rounds, {len(schedule)} games.")
+
+
+def _load_saved_config(store: TournamentStore, tournament_id: str) -> TournamentConfig:
+    tournament = store.tournament(tournament_id)
+    try:
+        return _config_from_saved_json(tournament["config"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f"saved engine configuration is invalid: {exc}") from exc
+
+
+def _config_from_saved_json(raw: dict) -> TournamentConfig:
+    # Reuse the public JSON parser without requiring the original config file.
+    import tempfile
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".json", delete=False) as handle:
+        json.dump(raw, handle)
+        temp_path = Path(handle.name)
+    try:
+        return TournamentConfig.from_file(temp_path)
+    finally:
+        temp_path.unlink(missing_ok=True)
+
+
+def _run_tournament(store: TournamentStore, tournament_id: str, max_games: int | None) -> int:
+    config = _load_saved_config(store, tournament_id)
+    store.tournament(tournament_id)  # Validate the requested tournament exists.
+    root = store.path.resolve().parent / f"{tournament_id}.games"
+    root.mkdir(parents=True, exist_ok=True)
+    engine_map = {engine.id: engine for engine in config.engines}
+    recovered = store.recover_running_games(tournament_id)
+    if recovered:
+        print(f"Recovered {recovered} unfinished game(s); they will be replayed.")
+
+    completed_this_run = 0
+    store.set_tournament_status(tournament_id, TournamentStatus.RUNNING)
+    try:
+        while max_games is None or completed_this_run < max_games:
+            game = store.next_game(tournament_id)
+            if game is None:
+                break
+            white = engine_map[game["white_id"]]
+            black = engine_map[game["black_id"]]
+            stem = f"round-{game['round_no']:03d}-board-{game['board_no']:03d}"
+            pgn_path = root / f"{stem}.pgn"
+            log_path = root / f"{stem}.log"
+            store.mark_game_running(
+                game["id"], pgn_path=str(pgn_path),
+                stdout_path=str(log_path), stderr_path=str(log_path),
+            )
+            print(f"Round {game['round_no']} board {game['board_no']}: "
+                  f"{white.name} - {black.name}", flush=True)
+            try:
+                return_code, result = run_xboard_game(config, white, black, pgn_path, log_path)
+            except KeyboardInterrupt:
+                store.mark_game_interrupted(game["id"], "stopped by user (Ctrl-C)")
+                print("\nStopped. The interrupted game will be replayed on the next run.")
+                store.set_tournament_status(tournament_id, TournamentStatus.PAUSED)
+                return 130
+            if return_code == 0 and result in {"1-0", "0-1", "1/2-1/2"}:
+                store.complete_game(
+                    game["id"],
+                    GameResult(game["white_id"], game["black_id"], result,
+                               termination=f"xboard exit {return_code}", pgn_path=str(pgn_path)),
+                )
+                completed_this_run += 1
+                print(f"  Result: {result}")
+            else:
+                store.mark_game_failed(
+                    game["id"],
+                    f"XBoard exit={return_code}; no decisive/drawn Result tag in {pgn_path}",
+                )
+                print(f"  Failed: XBoard exit={return_code}; inspect {log_path}", file=sys.stderr)
+    except Exception:
+        store.set_tournament_status(tournament_id, TournamentStatus.PAUSED)
+        raise
+
+    pending = sum(g["status"] in {"scheduled", "interrupted", "running"} for g in store.games(tournament_id))
+    failed = sum(g["status"] == "failed" for g in store.games(tournament_id))
+    if pending == 0 and failed == 0:
+        store.set_tournament_status(tournament_id, TournamentStatus.FINISHED)
+        print("Tournament finished.")
+    else:
+        store.set_tournament_status(tournament_id, TournamentStatus.PAUSED)
+        if failed:
+            print(f"Tournament paused: {failed} failed game(s) need diagnosis. "
+                  "Use 'retry-failed' after correcting the problem.")
+        else:
+            print(f"Stopped after {completed_this_run} game(s); {pending} game(s) remain.")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-
-    if args.command == "init":
-        if args.database.exists() and not args.force:
-            parser.error(
-                f"{args.database} already exists; use --force only if you "
-                "intend to initialize the existing database"
-            )
+    try:
         with TournamentStore(args.database) as store:
+            if args.command == "init":
+                store.initialize()
+                print(f"Initialized database {args.database}")
+                return 0
             store.initialize()
-        print(f"Initialized tournament database: {args.database}")
+            if args.command == "create":
+                _create_from_config(store, args.config, args.replace)
+            elif args.command == "status":
+                tournament = store.tournament(args.tournament_id)
+                counts = {}
+                for game in store.games(args.tournament_id):
+                    counts[game["status"]] = counts.get(game["status"], 0) + 1
+                print(f"{tournament['name']} [{tournament['id']}]: {tournament['status']}")
+                print("Games: " + ", ".join(f"{key}={value}" for key, value in sorted(counts.items())))
+            elif args.command == "pairings":
+                print(format_pairings(store, args.tournament_id))
+            elif args.command == "crosstable":
+                print(format_crosstable(store, args.tournament_id))
+            elif args.command == "retry-failed":
+                count = store.requeue_failed_games(args.tournament_id)
+                if count:
+                    store.set_tournament_status(args.tournament_id, TournamentStatus.PAUSED)
+                print(f"Requeued {count} failed game(s).")
+            elif args.command == "run":
+                lock_path = Path(str(args.database) + ".run-lock")
+                lock_path.parent.mkdir(parents=True, exist_ok=True)
+                with lock_path.open("w") as lock_file:
+                    try:
+                        fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError as exc:
+                        raise RuntimeError("another pytourney runner is already active for this database") from exc
+                    return _run_tournament(store, args.tournament_id, args.max_games)
         return 0
+    except (ValueError, KeyError, RuntimeError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
 
-    if args.command == "check":
-        with TournamentStore(args.database) as store:
-            version = store.schema_version()
-        print(f"Database OK (schema version {version}): {args.database}")
-        return 0
 
-    parser.error("unknown command")
-    return 2
+if __name__ == "__main__":
+    raise SystemExit(main())
