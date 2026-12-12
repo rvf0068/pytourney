@@ -13,14 +13,14 @@ from .models import (
 )
 from .round_robin import ScheduledGame
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_info (version INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS tournaments (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
-    format TEXT NOT NULL CHECK (format IN ('round_robin', 'swiss')),
+    format TEXT NOT NULL CHECK (format IN ('round_robin', 'swiss', 'knockout')),
     rounds INTEGER,
     status TEXT NOT NULL CHECK (status IN ('created', 'running', 'paused', 'finished')),
     config_json TEXT NOT NULL DEFAULT '{}',
@@ -52,6 +52,8 @@ CREATE TABLE IF NOT EXISTS games (
     finished_at TEXT,
     float_type TEXT,
     violations_json TEXT NOT NULL DEFAULT '[]',
+    match_no INTEGER,
+    game_no INTEGER,
     UNIQUE (tournament_id, round_no, board_no),
     CHECK (white_id != black_id)
 );
@@ -74,6 +76,18 @@ CREATE TABLE IF NOT EXISTS byes (
 );
 CREATE INDEX IF NOT EXISTS byes_by_tournament_round
     ON byes(tournament_id, round_no, board_no);
+CREATE TABLE IF NOT EXISTS knockout_matches (
+    tournament_id TEXT NOT NULL REFERENCES tournaments(id) ON DELETE CASCADE,
+    round_no INTEGER NOT NULL,
+    match_no INTEGER NOT NULL,
+    player1_id TEXT NOT NULL,
+    player2_id TEXT NOT NULL,
+    winner_id TEXT,
+    base_games INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('scheduled', 'in_progress', 'completed')),
+    PRIMARY KEY (tournament_id, round_no, match_no),
+    CHECK (player1_id != player2_id)
+);
 """
 
 
@@ -105,6 +119,10 @@ class TournamentStore:
 
     def initialize(self) -> None:
         self.db.executescript(_SCHEMA)
+        current = self.db.execute("SELECT version FROM schema_info LIMIT 1").fetchone()
+        migrating_v3 = current is not None and int(current["version"]) <= 3
+        if migrating_v3:
+            self.db.execute("PRAGMA foreign_keys = OFF")
         with self.db:
             row = self.db.execute("SELECT version FROM schema_info LIMIT 1").fetchone()
             if row is None:
@@ -135,10 +153,44 @@ class TournamentStore:
                         )
                     version = 3
                     self.db.execute("UPDATE schema_info SET version=3")
+                if version == 3:
+                    self.db.execute("""CREATE TABLE tournaments_new (
+                        id TEXT PRIMARY KEY, name TEXT NOT NULL,
+                        format TEXT NOT NULL CHECK (format IN ('round_robin', 'swiss', 'knockout')),
+                        rounds INTEGER,
+                        status TEXT NOT NULL CHECK (status IN ('created', 'running', 'paused', 'finished')),
+                        config_json TEXT NOT NULL DEFAULT '{}',
+                        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                        updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                    )""")
+                    self.db.execute("""INSERT INTO tournaments_new
+                        SELECT id, name, format, rounds, status, config_json, created_at, updated_at
+                        FROM tournaments""")
+                    self.db.execute("DROP TABLE tournaments")
+                    self.db.execute("ALTER TABLE tournaments_new RENAME TO tournaments")
+                    game_columns = {row["name"] for row in self.db.execute("PRAGMA table_info(games)")}
+                    if "match_no" not in game_columns:
+                        self.db.execute("ALTER TABLE games ADD COLUMN match_no INTEGER")
+                    if "game_no" not in game_columns:
+                        self.db.execute("ALTER TABLE games ADD COLUMN game_no INTEGER")
+                    self.db.execute("""CREATE TABLE IF NOT EXISTS knockout_matches (
+                        tournament_id TEXT NOT NULL REFERENCES tournaments(id) ON DELETE CASCADE,
+                        round_no INTEGER NOT NULL, match_no INTEGER NOT NULL,
+                        player1_id TEXT NOT NULL, player2_id TEXT NOT NULL,
+                        winner_id TEXT, base_games INTEGER NOT NULL,
+                        status TEXT NOT NULL CHECK (status IN ('scheduled', 'in_progress', 'completed')),
+                        PRIMARY KEY (tournament_id, round_no, match_no),
+                        CHECK (player1_id != player2_id)
+                    )""")
+                    self.db.execute("UPDATE schema_info SET version=4")
+                    version = 4
                 if version != SCHEMA_VERSION:
                     raise RuntimeError(
                         f"database schema {version} is unsupported; expected {SCHEMA_VERSION}"
                     )
+
+        if migrating_v3:
+            self.db.execute("PRAGMA foreign_keys = ON")
 
     def schema_version(self) -> int:
         try:
@@ -161,6 +213,8 @@ class TournamentStore:
         replace_existing: bool = False,
         initial_swiss_pairings: Iterable[object] | None = None,
         bye_value: float = 1.0,
+        initial_knockout_pairings: Iterable[object] | None = None,
+        games_per_match: int = 2,
     ) -> None:
         player_list = list(players)
         if len(player_list) < 2:
@@ -170,6 +224,13 @@ class TournamentStore:
         if tournament_format is TournamentFormat.SWISS:
             if rounds is None or rounds < 1:
                 raise ValueError("a Swiss tournament requires rounds >= 1")
+        if tournament_format is TournamentFormat.KNOCKOUT:
+            if len(player_list) < 2 or len(player_list) & (len(player_list) - 1):
+                raise ValueError("a knockout tournament requires a power-of-two number of players")
+            if initial_knockout_pairings is None:
+                raise ValueError("initial knockout pairings are required")
+            if isinstance(games_per_match, bool) or not isinstance(games_per_match, int) or games_per_match < 1:
+                raise ValueError("games_per_match must be a positive integer")
 
         game_list = list(schedule) if schedule is not None else []
         player_ids = {player.id for player in player_list}
@@ -241,6 +302,44 @@ class TournamentStore:
                     f"missing={sorted(player_ids - seen)}"
                 )
 
+        knockout_rows = []
+        if initial_knockout_pairings is not None:
+            if tournament_format is not TournamentFormat.KNOCKOUT:
+                raise ValueError("initial knockout pairings require a knockout tournament")
+            if game_list:
+                raise ValueError("knockout pairings cannot be combined with a separate schedule")
+            from .knockout import game_schedule
+            pairings = list(initial_knockout_pairings)
+            expected_matches = len(player_list) // 2
+            match_numbers: set[int] = set()
+            paired_players: set[str] = set()
+            for pairing in pairings:
+                match_no = getattr(pairing, "match_no", None)
+                player1 = getattr(pairing, "player1_id", None)
+                player2 = getattr(pairing, "player2_id", None)
+                if isinstance(match_no, bool) or not isinstance(match_no, int) or match_no < 1:
+                    raise ValueError("knockout match numbers must be positive integers")
+                if match_no in match_numbers:
+                    raise ValueError(f"duplicate knockout match number: {match_no}")
+                match_numbers.add(match_no)
+                if not isinstance(player1, str) or player1 not in player_ids:
+                    raise ValueError(f"knockout match has an unknown player: {player1!r}")
+                if not isinstance(player2, str) or player2 not in player_ids:
+                    raise ValueError(f"knockout match has an unknown player: {player2!r}")
+                if player1 == player2:
+                    raise ValueError("a player cannot play against itself in a knockout match")
+                if player1 in paired_players or player2 in paired_players:
+                    raise ValueError("a player appears in more than one first-round knockout match")
+                paired_players.update((player1, player2))
+            if len(pairings) != expected_matches or match_numbers != set(range(1, expected_matches + 1)):
+                raise ValueError("first knockout round must contain consecutive match numbers and pair every player exactly once")
+            if paired_players != player_ids:
+                raise ValueError("first knockout round must pair every registered player exactly once")
+            game_list = game_schedule(1, pairings, games_per_match)
+            knockout_rows = [
+                (tournament_id, 1, p.match_no, p.player1_id, p.player2_id,
+                 games_per_match, "scheduled") for p in pairings
+            ]
         config_json = json.dumps(config or {}, ensure_ascii=False)
         # Tournament rows, players, and the initial schedule/bye rows commit
         # together so a failed initial round cannot leave a partial tournament.
@@ -268,11 +367,20 @@ class TournamentStore:
             )
             if initial_swiss_pairings is None:
                 self.db.executemany(
-                    """INSERT INTO games(tournament_id, round_no, board_no, white_id, black_id, status)
-                       VALUES (?, ?, ?, ?, ?, 'scheduled')""",
-                    [(tournament_id, game.round_no, game.board_no, game.white_id, game.black_id)
-                     for game in game_list],
+                    """INSERT INTO games(
+                           tournament_id, round_no, board_no, white_id, black_id,
+                           status, match_no, game_no
+                       ) VALUES (?, ?, ?, ?, ?, 'scheduled', ?, ?)""",
+                    [(tournament_id, game.round_no, game.board_no, game.white_id,
+                      game.black_id, game.match_no, game.game_no) for game in game_list],
                 )
+                if initial_knockout_pairings is not None:
+                    self.db.executemany(
+                        """INSERT INTO knockout_matches(
+                               tournament_id, round_no, match_no, player1_id, player2_id,
+                               base_games, status
+                           ) VALUES (?, ?, ?, ?, ?, ?, ?)""", knockout_rows,
+                    )
             else:
                 self.db.executemany(
                     """INSERT INTO games(
@@ -288,6 +396,106 @@ class TournamentStore:
                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
                     initial_bye_rows,
                 )
+
+    def knockout_matches(self, tournament_id: str, round_no: int | None = None) -> list[dict]:
+        self.tournament(tournament_id)
+        if round_no is None:
+            rows = self.db.execute(
+                "SELECT * FROM knockout_matches WHERE tournament_id=? ORDER BY round_no, match_no",
+                (tournament_id,),
+            )
+        else:
+            rows = self.db.execute(
+                "SELECT * FROM knockout_matches WHERE tournament_id=? AND round_no=? ORDER BY match_no",
+                (tournament_id, round_no),
+            )
+        return [dict(row) for row in rows]
+
+    def knockout_match_games(self, tournament_id: str, round_no: int, match_no: int) -> list[dict]:
+        return [dict(row) for row in self.db.execute(
+            """SELECT * FROM games WHERE tournament_id=? AND round_no=? AND match_no=?
+               ORDER BY game_no""", (tournament_id, round_no, match_no),
+        )]
+
+    def add_knockout_game(self, tournament_id: str, round_no: int, match_no: int) -> int:
+        match = next((row for row in self.knockout_matches(tournament_id, round_no)
+                      if row["match_no"] == match_no), None)
+        if match is None:
+            raise KeyError(f"unknown knockout match {round_no}.{match_no}")
+        if match["status"] == "completed":
+            raise ValueError("cannot add a game to a completed knockout match")
+        previous = self.knockout_match_games(tournament_id, round_no, match_no)
+        if previous and previous[-1]["status"] != "completed":
+            raise ValueError("the previous game in this match is not complete")
+        game_no = len(previous) + 1
+        white, black = match["player1_id"], match["player2_id"]
+        if game_no % 2 == 0:
+            white, black = black, white
+        board = self.db.execute(
+            "SELECT COALESCE(MAX(board_no), 0) AS n FROM games WHERE tournament_id=? AND round_no=?",
+            (tournament_id, round_no),
+        ).fetchone()
+        with self.db:
+            cursor = self.db.execute(
+                """INSERT INTO games(tournament_id, round_no, board_no, white_id, black_id,
+                       status, match_no, game_no)
+                   VALUES (?, ?, ?, ?, ?, 'scheduled', ?, ?)""",
+                (tournament_id, round_no, int(board["n"]) + 1, white, black, match_no, game_no),
+            )
+            self.db.execute(
+                """UPDATE knockout_matches SET status='in_progress'
+                   WHERE tournament_id=? AND round_no=? AND match_no=?""",
+                (tournament_id, round_no, match_no),
+            )
+            return int(cursor.lastrowid)
+
+    def set_knockout_match_winner(self, tournament_id: str, round_no: int,
+                                  match_no: int, winner_id: str) -> None:
+        with self.db:
+            cursor = self.db.execute(
+                """UPDATE knockout_matches SET winner_id=?, status='completed'
+                   WHERE tournament_id=? AND round_no=? AND match_no=? AND winner_id IS NULL""",
+                (winner_id, tournament_id, round_no, match_no),
+            )
+            if cursor.rowcount != 1:
+                raise RuntimeError("knockout match is already decided or does not exist")
+
+    def knockout_round_complete(self, tournament_id: str, round_no: int) -> bool:
+        rows = self.knockout_matches(tournament_id, round_no)
+        return bool(rows) and all(row["status"] == "completed" for row in rows)
+
+    def add_knockout_round(self, tournament_id: str, round_no: int,
+                            winners: list[str], games_per_match: int) -> None:
+        if len(winners) < 2 or len(winners) % 2:
+            raise ValueError("a subsequent knockout round requires an even number of at least two winners")
+        from .knockout import KnockoutPairing, game_schedule
+        pairings = [KnockoutPairing(i + 1, winners[2*i], winners[2*i + 1])
+                    for i in range(len(winners) // 2)]
+        games = game_schedule(round_no, pairings, games_per_match)
+        with self.db:
+            latest = self.db.execute(
+                "SELECT COALESCE(MAX(round_no), 0) AS n FROM knockout_matches WHERE tournament_id=?",
+                (tournament_id,),
+            ).fetchone()
+            latest_round = int(latest["n"])
+            if round_no != latest_round + 1:
+                raise ValueError("knockout rounds must be generated consecutively")
+            if latest_round and not self.knockout_round_complete(tournament_id, latest_round):
+                raise ValueError("cannot generate a knockout round before the previous round is complete")
+            self.db.executemany(
+                """INSERT INTO knockout_matches(tournament_id, round_no, match_no,
+                       player1_id, player2_id, base_games, status)
+                   VALUES (?, ?, ?, ?, ?, ?, 'scheduled')""",
+                [(tournament_id, round_no, p.match_no, p.player1_id, p.player2_id,
+                  games_per_match) for p in pairings],
+            )
+            self.db.executemany(
+                """INSERT INTO games(tournament_id, round_no, board_no, white_id, black_id,
+                       status, match_no, game_no)
+                   VALUES (?, ?, ?, ?, ?, 'scheduled', ?, ?)""",
+                [(tournament_id, g.round_no, g.board_no, g.white_id, g.black_id,
+                  g.match_no, g.game_no) for g in games],
+            )
 
     def add_schedule(self, tournament_id: str, games: Iterable[ScheduledGame]) -> None:
         game_list = list(games)

@@ -10,6 +10,7 @@ from enum import StrEnum
 class TournamentFormat(StrEnum):
     ROUND_ROBIN = "round_robin"
     SWISS = "swiss"
+    KNOCKOUT = "knockout"
 
 
 class TournamentStatus(StrEnum):

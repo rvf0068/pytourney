@@ -2,10 +2,11 @@
 
 A Python successor to [`tourney-manager`](https://packages.debian.org/sid/games/tourney-manager)
 for managing chess-engine tournaments. It delegates engine communication and
-the live board to XBoard, and supports both round-robin and Dutch Swiss events.
+the live board to XBoard, and supports round-robin, Dutch Swiss, and knockout events.
 
 ## Current scope
 
+- Single-elimination knockout brackets for power-of-two fields, with automatic advancement and sudden-death tie-break games.
 - Round-robin schedules using the circle/Berger method, including odd fields
   (with a bye each round).
 - Configurable number of games per pairing; even values alternate colors in
@@ -113,6 +114,10 @@ pairing row but does not count as a played game. Interrupted and failed games
 retain the same recovery rules as round-robin games; a later round is never
 generated while a game in the current round is unfinished.
 
+## Knockout tournaments
+
+Set `"format": "knockout"` and provide a power-of-two number of engines (2, 4, 8, 16, ...). The input order is the seed order and determines a standard seeded bracket. `games_per_pairing` sets the number of games in each match; colors alternate from game to game. If the match is tied after the configured games, PyTourney schedules sudden-death games, alternating colors, until one player wins a game. Winners advance automatically after every match in the round has been decided. The final match determines the tournament champion. Knockout matches and individual games are persisted separately, so normal interruption, resume, and failed-game handling apply.
+
 ## Interruption and recovery
 
 Press Ctrl-C while a game is running. XBoard is terminated, that game is marked
@@ -133,8 +138,8 @@ again.
 ## Configuration fields
 
 - `id`, `name`: stable tournament identifier and display name.
-- `format`: `round_robin` (default) or `swiss`.
-- `rounds`: required for Swiss tournaments.
+- `format`: `round_robin` (default), `swiss`, or `knockout`.
+- `rounds`: required for Swiss tournaments; knockout rounds are derived from the field size.
 - `bye_value`: points for a pairing-allocated Swiss bye (default `1.0`).
 - `engines`: each engine has `id`, `name`, `executable`; optional `args`,
   `working_directory`, and `protocol` (`xboard` or `uci`).
@@ -156,7 +161,7 @@ GitHub Actions runs the test suite on Python 3.11 and 3.13 for pushes and pull
 requests. The tests cover schedule completeness, color balance and reversal,
 configuration/CLI creation, Swiss state reconstruction and round progression,
 bye accounting, crosstable output, interruption/resumption, failed-game retry,
-SQLite migrations and concurrent reads, and XBoard execution with a fake
+SQLite migrations and concurrent reads, knockout bracket progression and tie-breaks, and XBoard execution with a fake
 executable. They do not require real chess engines or a graphical desktop.
 
 ## License
