@@ -46,7 +46,7 @@ class TournamentConfig:
     rounds: int | None = None
     bye_value: float = 1.0
     armageddon_enabled: bool = True
-    armageddon_after_games: int = 6
+    armageddon_after_sudden_death_games: int = 4
     armageddon_black_time_odds: float = 2.0
 
     @classmethod
@@ -124,13 +124,9 @@ class TournamentConfig:
         )
         if not isinstance(armageddon_enabled, bool):
             raise ValueError("armageddon.enabled must be a boolean")
-        armageddon_after_games = _positive_int(
-            armageddon_raw, "after_games", 6, allow_zero=False
+        armageddon_after_sudden_death_games = _positive_int(
+            armageddon_raw, "after_sudden_death_games", 4, allow_zero=True
         )
-        if armageddon_enabled and armageddon_after_games < games_per_pairing:
-            raise ValueError(
-                "armageddon.after_games must be at least games_per_pairing"
-            )
         black_time_odds = armageddon_raw.get("black_time_odds", 2.0)
         if (
             isinstance(black_time_odds, bool)
@@ -169,7 +165,7 @@ class TournamentConfig:
             rounds=rounds,
             bye_value=float(bye_value),
             armageddon_enabled=armageddon_enabled,
-            armageddon_after_games=armageddon_after_games,
+            armageddon_after_sudden_death_games=armageddon_after_sudden_death_games,
             armageddon_black_time_odds=float(black_time_odds),
         )
 
