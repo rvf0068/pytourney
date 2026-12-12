@@ -128,13 +128,22 @@ class TournamentConfig:
             armageddon_raw, "after_sudden_death_games", 4, allow_zero=True
         )
         black_time_odds = armageddon_raw.get("black_time_odds", 2.0)
-        if (
-            isinstance(black_time_odds, bool)
-            or not isinstance(black_time_odds, (int, float))
-            or not math.isfinite(float(black_time_odds))
-            or float(black_time_odds) <= 1.0
+        if isinstance(black_time_odds, bool) or not isinstance(
+            black_time_odds, (int, float)
         ):
-            raise ValueError("armageddon.black_time_odds must be a finite number greater than 1")
+            raise ValueError(
+                "armageddon.black_time_odds must be a finite number greater than 1"
+            )
+        try:
+            black_time_odds = float(black_time_odds)
+        except (OverflowError, ValueError):
+            raise ValueError(
+                "armageddon.black_time_odds must be a finite number greater than 1"
+            ) from None
+        if not math.isfinite(black_time_odds) or black_time_odds <= 1.0:
+            raise ValueError(
+                "armageddon.black_time_odds must be a finite number greater than 1"
+            )
         rounds = (
             _positive_int(raw, "rounds", 0, allow_zero=False)
             if tournament_format == "swiss" else None
@@ -166,7 +175,7 @@ class TournamentConfig:
             bye_value=float(bye_value),
             armageddon_enabled=armageddon_enabled,
             armageddon_after_sudden_death_games=armageddon_after_sudden_death_games,
-            armageddon_black_time_odds=float(black_time_odds),
+            armageddon_black_time_odds=black_time_odds,
         )
 
 
