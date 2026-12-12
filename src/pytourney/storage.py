@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import random
 import sqlite3
 from pathlib import Path
 from typing import Iterable
@@ -722,18 +723,36 @@ class TournamentStore:
             return cursor.rowcount
 
     def mark_game_running(
-        self, game_id: int, *, pgn_path: str, stdout_path: str, stderr_path: str
-    ) -> None:
+        self, game_id: int, *, pgn_path: str, stdout_path: str, stderr_path: str,
+        randomize_colors: bool = False,
+    ) -> dict:
+        # Make the Armageddon color toss atomic with the scheduled -> running
+        # transition. If the process is interrupted, the same colors are reused.
+        swap_colors = randomize_colors and random.choice((False, True))
         with self.db:
-            cursor = self.db.execute(
-                """UPDATE games SET status='running', result=NULL, termination=NULL,
-                       started_at=CURRENT_TIMESTAMP, finished_at=NULL,
-                       pgn_path=?, stdout_path=?, stderr_path=?
-                   WHERE id=? AND status IN ('scheduled','interrupted')""",
-                (pgn_path, stdout_path, stderr_path, game_id),
-            )
+            if swap_colors:
+                cursor = self.db.execute(
+                    """UPDATE games SET white_id=black_id, black_id=white_id,
+                           status='running', result=NULL, termination=NULL,
+                           started_at=CURRENT_TIMESTAMP, finished_at=NULL,
+                           pgn_path=?, stdout_path=?, stderr_path=?
+                       WHERE id=? AND status='scheduled'""",
+                    (pgn_path, stdout_path, stderr_path, game_id),
+                )
+            else:
+                cursor = self.db.execute(
+                    """UPDATE games SET status='running', result=NULL, termination=NULL,
+                           started_at=CURRENT_TIMESTAMP, finished_at=NULL,
+                           pgn_path=?, stdout_path=?, stderr_path=?
+                       WHERE id=? AND status IN ('scheduled','interrupted')""",
+                    (pgn_path, stdout_path, stderr_path, game_id),
+                )
             if cursor.rowcount != 1:
                 raise RuntimeError(f"game {game_id} is not available to run")
+            row = self.db.execute(
+                "SELECT * FROM games WHERE id=?", (game_id,)
+            ).fetchone()
+            return dict(row)
 
     def complete_game(self, game_id: int, result: GameResult) -> None:
         validate_result(result.result)
