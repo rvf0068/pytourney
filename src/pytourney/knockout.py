@@ -46,7 +46,10 @@ def game_schedule(round_no: int, pairings: Sequence[KnockoutPairing],
             board += 1
     return games
 
-def match_winner(games: Sequence[dict], player1_id: str, player2_id: str) -> str | None:
+def match_winner(
+    games: Sequence[dict], player1_id: str, player2_id: str,
+    *, armageddon_after_games: int | None = None,
+) -> str | None:
     score1 = score2 = 0
     for game in games:
         if game["status"] != "completed":
@@ -62,4 +65,18 @@ def match_winner(games: Sequence[dict], player1_id: str, player2_id: str) -> str
         return player1_id
     if score2 > score1:
         return player2_id
+
+    # In Armageddon, Black wins the match if the decider is drawn.
+    if armageddon_after_games is not None:
+        decider_no = armageddon_after_games + 1
+        decider = next(
+            (
+                game for game in games
+                if game.get("game_no") == decider_no
+                and game["status"] == "completed"
+            ),
+            None,
+        )
+        if decider is not None and decider["result"] == "1/2-1/2":
+            return decider["black_id"]
     return None

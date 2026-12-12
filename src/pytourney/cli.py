@@ -234,10 +234,25 @@ def _advance_knockout(
     completed = [g for g in games if g["status"] == "completed"]
     if len(completed) < int(match["base_games"]):
         return
-    winner = match_winner(games, match["player1_id"], match["player2_id"])
+    armageddon_after = (
+        int(match["base_games"]) + config.armageddon_after_sudden_death_games
+        if config.armageddon_enabled else None
+    )
+    winner = match_winner(
+        games, match["player1_id"], match["player2_id"],
+        armageddon_after_games=armageddon_after,
+    )
     if winner is None:
+        next_game_no = len(games) + 1
+        is_armageddon = (
+            armageddon_after is not None
+            and next_game_no == armageddon_after + 1
+        )
         store.add_knockout_game(tournament_id, round_no, match_no)
-        print(f"  Match {match_no} tied; scheduled sudden-death game {len(games) + 1}.")
+        if is_armageddon:
+            print(f"  Match {match_no} tied; scheduled Armageddon game {next_game_no}.")
+        else:
+            print(f"  Match {match_no} tied; scheduled sudden-death game {next_game_no}.")
         return
     store.set_knockout_match_winner(tournament_id, round_no, match_no, winner)
     winner_name = next(p["name"] for p in store.players(tournament_id)
@@ -253,6 +268,15 @@ def _advance_knockout(
     store.add_knockout_round(tournament_id, round_no + 1, winners,
                              config.games_per_pairing)
     print(f"Generated knockout round {round_no + 1}: {len(winners) // 2} match(es).")
+
+
+def _log_has_armageddon_clock_settings(path: Path) -> bool:
+    """Whether this game's previous XBoard attempt used Armageddon time odds."""
+    try:
+        contents = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return "-secondTimeOdds" in contents and "-timeOddsMode" in contents
 
 
 def _next_game_to_play(
@@ -303,8 +327,22 @@ def _run_tournament(store: TournamentStore, tournament_id: str, max_games: int |
                 if _generate_next_swiss_round(store, tournament_id, config):
                     continue
                 break
-            white = engine_map[game["white_id"]]
-            black = engine_map[game["black_id"]]
+            armageddon_game = False
+            if (
+                tournament["format"] == TournamentFormat.KNOCKOUT.value
+                and config.armageddon_enabled
+            ):
+                match = next(
+                    m for m in store.knockout_matches(
+                        tournament_id, game["round_no"]
+                    )
+                    if m["match_no"] == game["match_no"]
+                )
+                armageddon_after = (
+                    int(match["base_games"])
+                    + config.armageddon_after_sudden_death_games
+                )
+                armageddon_game = game["game_no"] == armageddon_after + 1
             if tournament["format"] == TournamentFormat.KNOCKOUT.value:
                 stem = (f"round-{game['round_no']:03d}-match-{game['match_no']:03d}"
                         f"-game-{game['game_no']:03d}")
@@ -312,20 +350,37 @@ def _run_tournament(store: TournamentStore, tournament_id: str, max_games: int |
                 stem = f"round-{game['round_no']:03d}-board-{game['board_no']:03d}"
             pgn_path = root / f"{stem}.pgn"
             log_path = root / f"{stem}.log"
-            store.mark_game_running(
+            game = store.mark_game_running(
                 game["id"], pgn_path=str(pgn_path),
                 stdout_path=str(log_path), stderr_path=str(log_path),
+                randomize_colors=(
+                    armageddon_game
+                    and not _log_has_armageddon_clock_settings(log_path)
+                ),
             )
+            white = engine_map[game["white_id"]]
+            black = engine_map[game["black_id"]]
             if tournament["format"] == TournamentFormat.SWISS.value:
                 game_label = f"Round {game['round_no']}, board {game['board_no']}"
             elif tournament["format"] == TournamentFormat.KNOCKOUT.value:
-                game_label = (f"Round {game['round_no']}, match {game['match_no']}, "
-                              f"game {game['game_no']}")
+                if armageddon_game:
+                    game_label = (f"Round {game['round_no']}, match {game['match_no']}, "
+                                  f"Armageddon (game {game['game_no']})")
+                else:
+                    game_label = (f"Round {game['round_no']}, match {game['match_no']}, "
+                                  f"game {game['game_no']}")
             else:
                 game_label = f"Game {game_numbers[game['id']]}"
             print(f"{game_label}: {white.name} - {black.name}", flush=True)
             try:
-                return_code, result = run_xboard_game(config, white, black, pgn_path, log_path)
+                if armageddon_game:
+                    return_code, result = run_xboard_game(
+                        config, white, black, pgn_path, log_path, armageddon=True
+                    )
+                else:
+                    return_code, result = run_xboard_game(
+                        config, white, black, pgn_path, log_path
+                    )
             except KeyboardInterrupt:
                 store.mark_game_interrupted(game["id"], "stopped by user (Ctrl-C)")
                 print("\nStopped. The interrupted game will be replayed on the next run.")

@@ -19,6 +19,22 @@ def test_build_xboard_command_preserves_engine_settings(tmp_path):
     assert command[-1] == "-autoFlag"
 
 
+
+def test_build_xboard_command_uses_armageddon_time_odds(tmp_path):
+    config = TournamentConfig(
+        id="test", name="Test", engines=(), xboard="/usr/bin/xboard",
+        minutes=1, increment=0, armageddon_black_time_odds=2.0,
+    )
+    white = EngineConfig("w", "White", "/games/white")
+    black = EngineConfig("b", "Black", "/games/black")
+    command = build_xboard_command(
+        config, white, black, tmp_path / "armageddon.pgn", armageddon=True
+    )
+    assert command[command.index("-firstTimeOdds") + 1] == "1"
+    assert command[command.index("-secondTimeOdds") + 1] == "2"
+    assert command[command.index("-timeOddsMode") + 1] == "1"
+
+
 def test_read_pgn_result(tmp_path):
     pgn = tmp_path / "game.pgn"
     pgn.write_text('[Event "test"]\n[Result "1/2-1/2"]\n\n*\n', encoding="utf-8")

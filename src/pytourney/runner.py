@@ -17,6 +17,8 @@ def build_xboard_command(
     white: EngineConfig,
     black: EngineConfig,
     pgn_path: Path,
+    *,
+    armageddon: bool = False,
 ) -> list[str]:
     """Build an argv-safe XBoard command for one engine game."""
     command = [
@@ -39,6 +41,14 @@ def build_xboard_command(
     if black.protocol == "uci":
         command.append("-sUCI")
     command.extend(config.xboard_args)
+    if armageddon:
+        # XBoard's first engine is White and its second engine is Black.
+        # Mode 1 keeps White at the nominal clock while dividing Black's time.
+        command.extend([
+            "-firstTimeOdds", "1",
+            "-secondTimeOdds", f"{config.armageddon_black_time_odds:g}",
+            "-timeOddsMode", "1",
+        ])
     return command
 
 
@@ -58,12 +68,16 @@ def run_xboard_game(
     black: EngineConfig,
     pgn_path: Path,
     log_path: Path,
+    *,
+    armageddon: bool = False,
 ) -> tuple[int, str | None]:
     """Run one XBoard-managed game and return (exit code, PGN result)."""
     pgn_path.parent.mkdir(parents=True, exist_ok=True)
     log_path.parent.mkdir(parents=True, exist_ok=True)
     pgn_path.unlink(missing_ok=True)
-    command = build_xboard_command(config, white, black, pgn_path)
+    command = build_xboard_command(
+        config, white, black, pgn_path, armageddon=armageddon
+    )
     with log_path.open("w", encoding="utf-8") as log_file:
         log_file.write("Command: " + shlex.join(command) + "\n\n")
         log_file.flush()
