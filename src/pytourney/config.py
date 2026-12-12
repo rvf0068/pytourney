@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import shlex
 from dataclasses import dataclass
@@ -44,6 +45,9 @@ class TournamentConfig:
     format: str = "round_robin"
     rounds: int | None = None
     bye_value: float = 1.0
+    armageddon_enabled: bool = True
+    armageddon_after_games: int = 6
+    armageddon_black_time_odds: float = 2.0
 
     @classmethod
     def from_file(cls, path: str | Path) -> "TournamentConfig":
@@ -112,6 +116,29 @@ class TournamentConfig:
         increment = _positive_int(tc, "increment_seconds", 0, allow_zero=True)
         moves = _positive_int(tc, "moves_per_session", 0, allow_zero=True)
         games_per_pairing = _positive_int(raw, "games_per_pairing", 2, allow_zero=False)
+        armageddon_raw = raw.get("armageddon", {})
+        if not isinstance(armageddon_raw, dict):
+            raise ValueError("armageddon must be an object")
+        armageddon_enabled = armageddon_raw.get(
+            "enabled", tournament_format == "knockout"
+        )
+        if not isinstance(armageddon_enabled, bool):
+            raise ValueError("armageddon.enabled must be a boolean")
+        armageddon_after_games = _positive_int(
+            armageddon_raw, "after_games", 6, allow_zero=False
+        )
+        if armageddon_enabled and armageddon_after_games < games_per_pairing:
+            raise ValueError(
+                "armageddon.after_games must be at least games_per_pairing"
+            )
+        black_time_odds = armageddon_raw.get("black_time_odds", 2.0)
+        if (
+            isinstance(black_time_odds, bool)
+            or not isinstance(black_time_odds, (int, float))
+            or not math.isfinite(float(black_time_odds))
+            or float(black_time_odds) <= 1.0
+        ):
+            raise ValueError("armageddon.black_time_odds must be a finite number greater than 1")
         rounds = (
             _positive_int(raw, "rounds", 0, allow_zero=False)
             if tournament_format == "swiss" else None
@@ -141,6 +168,9 @@ class TournamentConfig:
             format=tournament_format,
             rounds=rounds,
             bye_value=float(bye_value),
+            armageddon_enabled=armageddon_enabled,
+            armageddon_after_games=armageddon_after_games,
+            armageddon_black_time_odds=float(black_time_odds),
         )
 
 
