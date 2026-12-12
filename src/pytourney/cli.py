@@ -269,6 +269,15 @@ def _advance_knockout(
     print(f"Generated knockout round {round_no + 1}: {len(winners) // 2} match(es).")
 
 
+def _log_has_armageddon_clock_settings(path: Path) -> bool:
+    """Whether this game's previous XBoard attempt used Armageddon time odds."""
+    try:
+        contents = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return "-secondTimeOdds" in contents and "-timeOddsMode" in contents
+
+
 def _next_game_to_play(
     store: TournamentStore, tournament_id: str, tournament_format: str,
 ) -> dict | None:
@@ -332,7 +341,10 @@ def _run_tournament(store: TournamentStore, tournament_id: str, max_games: int |
             game = store.mark_game_running(
                 game["id"], pgn_path=str(pgn_path),
                 stdout_path=str(log_path), stderr_path=str(log_path),
-                randomize_colors=armageddon_game and game["status"] == "scheduled",
+                randomize_colors=(
+                    armageddon_game
+                    and not _log_has_armageddon_clock_settings(log_path)
+                ),
             )
             white = engine_map[game["white_id"]]
             black = engine_map[game["black_id"]]
