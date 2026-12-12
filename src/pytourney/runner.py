@@ -46,7 +46,7 @@ def build_xboard_command(
         # Mode 1 keeps White at the nominal clock while dividing Black's time.
         command.extend([
             "-firstTimeOdds", "1",
-            "-secondTimeOdds", str(config.armageddon_black_time_odds),
+            "-secondTimeOdds", f"{config.armageddon_black_time_odds:g}",
             "-timeOddsMode", "1",
         ])
     return command
