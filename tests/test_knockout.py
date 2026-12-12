@@ -142,6 +142,63 @@ def test_knockout_armageddon_after_six_draws(tmp_path, monkeypatch, capsys):
     assert "Armageddon (game 7)" in output
 
 
+
+def test_knockout_armageddon_after_four_sudden_death_games_for_one_game_match(
+    tmp_path, monkeypatch, capsys
+):
+    config = tmp_path / "armageddon-one-game.json"
+    database = tmp_path / "armageddon-one-game.sqlite3"
+    data = {
+        "id": "armageddon-one",
+        "name": "One-game match Armageddon test",
+        "format": "knockout",
+        "games_per_pairing": 1,
+        "engines": [
+            {"id": player, "name": player.upper(), "executable": "/bin/true"}
+            for player in ("a", "b")
+        ],
+    }
+    config.write_text(json.dumps(data))
+    assert main([str(database), "create", str(config)]) == 0
+
+    monkeypatch.setattr("pytourney.storage.random.choice", lambda _options: True)
+    calls = []
+
+    def fake_game(_config, white, black, _pgn, _log, *, armageddon=False):
+        calls.append((white.id, black.id, armageddon))
+        return 0, "1/2-1/2"
+
+    monkeypatch.setattr("pytourney.cli.run_xboard_game", fake_game)
+    assert main([str(database), "run", "armageddon-one"]) == 0
+
+    # One base game plus four sudden-death games, followed by Armageddon.
+    assert len(calls) == 6
+    assert calls[:5] == [
+        ("a", "b", False),
+        ("b", "a", False),
+        ("a", "b", False),
+        ("b", "a", False),
+        ("a", "b", False),
+    ]
+    assert calls[5] == ("a", "b", True)
+
+    with TournamentStore(database) as store:
+        store.initialize()
+        games = store.knockout_match_games("armageddon-one", 1, 1)
+        match = store.knockout_matches("armageddon-one", 1)[0]
+        assert len(games) == 6
+        assert games[-1]["game_no"] == 6
+        assert games[-1]["white_id"] == "a"
+        assert games[-1]["black_id"] == "b"
+        assert match["winner_id"] == "b"  # Black wins a drawn Armageddon game.
+        assert match["status"] == "completed"
+        assert store.tournament("armageddon-one")["status"] == "finished"
+
+    output = capsys.readouterr().out
+    assert "scheduled Armageddon game 6" in output
+    assert "Armageddon (game 6)" in output
+
+
 def test_knockout_migration_v3_preserves_existing_tournaments(tmp_path):
     import sqlite3
     database = tmp_path / "migration.sqlite3"
