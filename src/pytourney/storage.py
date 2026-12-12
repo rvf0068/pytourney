@@ -726,8 +726,9 @@ class TournamentStore:
         self, game_id: int, *, pgn_path: str, stdout_path: str, stderr_path: str,
         randomize_colors: bool = False,
     ) -> dict:
-        # Make the Armageddon color toss atomic with the scheduled -> running
-        # transition. If the process is interrupted, the same colors are reused.
+        # Make the Armageddon color toss atomic with the game-start transition.
+        # The caller requests a toss only when the previous attempt did not
+        # use Armageddon clocks.
         swap_colors = randomize_colors and random.choice((False, True))
         with self.db:
             if swap_colors:
@@ -736,7 +737,7 @@ class TournamentStore:
                            status='running', result=NULL, termination=NULL,
                            started_at=CURRENT_TIMESTAMP, finished_at=NULL,
                            pgn_path=?, stdout_path=?, stderr_path=?
-                       WHERE id=? AND status='scheduled'""",
+                       WHERE id=? AND status IN ('scheduled','interrupted')""",
                     (pgn_path, stdout_path, stderr_path, game_id),
                 )
             else:
