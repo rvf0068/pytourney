@@ -3,6 +3,11 @@
   "name": "Sample knockout",
   "format": "knockout",
   "games_per_pairing": 2,
+  "armageddon": {
+    "enabled": true,
+    "after_games": 6,
+    "black_time_odds": 2.0
+  },
   "xboard": "/usr/games/xboard",
   "xboard_args": [],
   "time_control": {
