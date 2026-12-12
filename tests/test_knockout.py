@@ -143,6 +143,24 @@ def test_knockout_armageddon_after_six_draws(tmp_path, monkeypatch, capsys):
 
 
 
+
+def test_armageddon_time_odds_rejects_unrepresentably_large_integer(tmp_path):
+    config = tmp_path / "invalid-armageddon-odds.json"
+    data = {
+        "id": "invalid-odds",
+        "name": "Invalid Armageddon odds",
+        "format": "knockout",
+        "armageddon": {"black_time_odds": 10**1000},
+        "engines": [
+            {"id": player, "name": player.upper(), "executable": "/bin/true"}
+            for player in ("a", "b")
+        ],
+    }
+    config.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="armageddon.black_time_odds"):
+        TournamentConfig.from_file(config)
+
+
 def test_knockout_armageddon_after_four_sudden_death_games_for_one_game_match(
     tmp_path, monkeypatch, capsys
 ):
