@@ -235,7 +235,8 @@ def _advance_knockout(
     if len(completed) < int(match["base_games"]):
         return
     armageddon_after = (
-        config.armageddon_after_games if config.armageddon_enabled else None
+        int(match["base_games"]) + config.armageddon_after_sudden_death_games
+        if config.armageddon_enabled else None
     )
     winner = match_winner(
         games, match["player1_id"], match["player2_id"],
@@ -326,11 +327,22 @@ def _run_tournament(store: TournamentStore, tournament_id: str, max_games: int |
                 if _generate_next_swiss_round(store, tournament_id, config):
                     continue
                 break
-            armageddon_game = (
+            armageddon_game = False
+            if (
                 tournament["format"] == TournamentFormat.KNOCKOUT.value
                 and config.armageddon_enabled
-                and game["game_no"] == config.armageddon_after_games + 1
-            )
+            ):
+                match = next(
+                    m for m in store.knockout_matches(
+                        tournament_id, game["round_no"]
+                    )
+                    if m["match_no"] == game["match_no"]
+                )
+                armageddon_after = (
+                    int(match["base_games"])
+                    + config.armageddon_after_sudden_death_games
+                )
+                armageddon_game = game["game_no"] == armageddon_after + 1
             if tournament["format"] == TournamentFormat.KNOCKOUT.value:
                 stem = (f"round-{game['round_no']:03d}-match-{game['match_no']:03d}"
                         f"-game-{game['game_no']:03d}")
