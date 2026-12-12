@@ -6,7 +6,7 @@ the live board to XBoard, and supports round-robin, Dutch Swiss, and knockout ev
 
 ## Current scope
 
-- Single-elimination knockout brackets for power-of-two fields, with automatic advancement and sudden-death tie-break games.
+- Single-elimination knockout brackets for power-of-two fields, with automatic advancement, sudden-death games, and an Armageddon tiebreak.
 - Round-robin schedules using the circle/Berger method, including odd fields
   (with a bye each round).
 - Configurable number of games per pairing; even values alternate colors in
@@ -116,7 +116,7 @@ generated while a game in the current round is unfinished.
 
 ## Knockout tournaments
 
-Set `"format": "knockout"` and provide a power-of-two number of engines (2, 4, 8, 16, ...). The input order is the seed order and determines a standard seeded bracket. `games_per_pairing` sets the number of games in each match; colors alternate from game to game. If the match is tied after the configured games, PyTourney schedules sudden-death games, alternating colors, until one player wins a game. Winners advance automatically after every match in the round has been decided. The final match determines the tournament champion. Knockout matches and individual games are persisted separately, so normal interruption, resume, and failed-game handling apply.
+Set `"format": "knockout"` and provide a power-of-two number of engines (2, 4, 8, 16, ...). The input order is the seed order and determines a standard seeded bracket. `games_per_pairing` sets the number of initial games in each match; colors alternate from game to game. If a match is still tied after those games, PyTourney schedules sudden-death games, alternating colors. By default, if it is still tied after six completed games (the two initial games plus four sudden-death games), PyTourney schedules one Armageddon decider. The Armageddon colors are assigned by a persisted random toss; White receives the nominal time, while Black receives half the time by default. If the decider is drawn, Black wins the match; a decisive result determines the winner normally. The defaults can be changed with the `armageddon` configuration object. Winners advance automatically after every match in the round has been decided. The final match determines the tournament champion. Knockout matches and individual games are persisted separately, so normal interruption, resume, and failed-game handling apply.
 
 ## Interruption and recovery
 
@@ -147,6 +147,7 @@ again.
 - `xboard_args`: additional XBoard arguments.
 - `games_per_pairing`: default `2`.
 - `time_control.minutes`, `increment_seconds`, `moves_per_session`.
+- `armageddon.enabled` (default `true` for knockout), `armageddon.after_games` (default `6`), and `armageddon.black_time_odds` (default `2.0`, so Black gets half the nominal time). Set `enabled` to `false` to retain unlimited sudden death.
 
 Engine commands are passed to XBoard as command strings. `args` must therefore
 be a list of individual command-line arguments; do not put shell syntax in it.
